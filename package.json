@@ -11,7 +11,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
     "ios:sync": "npm run build && cap sync ios",
-    "balance": "bash scripts/balance.sh"
+    "balance": "bash scripts/balance.sh",
+    "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {
     "@capacitor/app": "^9.0.3",
@@ -25,6 +26,7 @@
   "devDependencies": {
     "@capacitor/cli": "^9.2.1",
     "@types/three": "^0.188.0",
+    "playwright": "^1.63.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vite-node": "^6.0.0",

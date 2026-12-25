@@ -47,9 +47,9 @@ class Game {
   private timers = new Set<number>();
   private venueKey = '';
 
-  constructor() {
+  constructor(lite: boolean) {
     const canvas = document.querySelector<HTMLCanvasElement>('#court')!;
-    this.stage = new Stage(canvas);
+    this.stage = new Stage(canvas, lite);
     this.hud = new Hud(document.querySelector<HTMLElement>('#hud')!, () => this.pause());
     this.screens = new Screens(document.querySelector<HTMLElement>('#screen')!, {
       home: () => this.home(),
@@ -617,9 +617,10 @@ async function boot(): Promise<void> {
     new Promise((r) => setTimeout(r, 2500)),
   ]);
   await loadProfile();
-  const game = new Game();
+  const query = new URLSearchParams(location.search);
+  const game = new Game(query.has('lite'));
   game.start();
-  if (new URLSearchParams(location.search).has('test')) (window as unknown as Record<string, unknown>).game = game;
+  if (query.has('test')) (window as unknown as Record<string, unknown>).game = game;
   document.body.classList.add('ready');
 }
 

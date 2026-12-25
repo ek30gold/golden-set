@@ -35,13 +35,14 @@ export class Stage {
   private slowFrames = 0;
   private frames = 0;
 
-  constructor(canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.shadowMap.enabled = true;
+  /** `lite` is for automated tests on machines with no graphics hardware. */
+  constructor(canvas: HTMLCanvasElement, lite = false) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !lite, powerPreference: 'high-performance' });
+    this.renderer.shadowMap.enabled = !lite;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.02;
-    this.pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    this.pixelRatio = lite ? 0.2 : Math.min(window.devicePixelRatio || 1, 2);
 
     this.ball = new THREE.Mesh(
       new THREE.SphereGeometry(BALL_VISUAL, 20, 16),
