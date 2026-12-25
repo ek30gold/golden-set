@@ -1,0 +1,49 @@
+name: Build for TestFlight
+
+# Started by hand from the Actions tab, once the web version has been tested.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testflight
+
+jobs:
+  testflight:
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      TEAMID: ${{ secrets.TEAMID }}
+      GH_PAT: ${{ secrets.GH_PAT }}
+      FASTLANE_KEY_ID: ${{ secrets.FASTLANE_KEY_ID }}
+      FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
+      FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
+      MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+      FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: "120"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run ios:sync
+      - run: bundle install
+      # Apple rejects API tokens from a machine whose clock has drifted.
+      - run: sudo sntp -sS time.apple.com
+      # match prints a table of certificate and team details; this repo's logs are public.
+      - name: Keep signing details out of the log
+        run: |
+          printer="$(bundle show fastlane)/match/lib/match/table_printer.rb"
+          sed -i '' '/puts(Terminal::Table.new(params))/d' "$printer"
+          if grep -q 'puts(Terminal::Table' "$printer"; then exit 1; fi
+      - run: bundle exec fastlane ios testflight_build
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: build-log
+          path: build/log
+          if-no-files-found: ignore

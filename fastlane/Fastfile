@@ -1,0 +1,107 @@
+default_platform(:ios)
+
+ROOT = File.expand_path("..", __dir__)
+PROJECT = File.join(ROOT, "ios/App/App.xcodeproj")
+APP_NAME = "Golden Set"
+SECRETS = %w[TEAMID GH_PAT FASTLANE_KEY_ID FASTLANE_ISSUER_ID FASTLANE_KEY MATCH_PASSWORD]
+
+def bundle_id
+  "com.#{ENV.fetch('TEAMID')}.goldenset"
+end
+
+def app_version
+  JSON.parse(File.read(File.join(ROOT, "package.json")))["version"]
+end
+
+# Stop with a message that shows on the run's summary page, not just in the log.
+def stop!(message)
+  $stdout.puts "::error::#{message}" if ENV["CI"]
+  UI.user_error!(message)
+end
+
+# Edits only the app target. Passing these to xcodebuild instead would also
+# apply them to the Capacitor packages and give them clashing bundle IDs.
+def configure_project(build_number:, profile:)
+  project = Xcodeproj::Project.open(PROJECT)
+  project.targets.find { |t| t.name == "App" }.build_configurations.each do |config|
+    config.build_settings.merge!(
+      "PRODUCT_BUNDLE_IDENTIFIER" => bundle_id,
+      "MARKETING_VERSION" => app_version,
+      "CURRENT_PROJECT_VERSION" => build_number.to_s,
+      "DEVELOPMENT_TEAM" => ENV.fetch("TEAMID"),
+      "CODE_SIGN_STYLE" => "Manual",
+      "CODE_SIGN_IDENTITY" => "iPhone Distribution",
+      "PROVISIONING_PROFILE_SPECIFIER" => profile
+    )
+  end
+  project.save
+end
+
+platform :ios do
+  desc "Check the secrets, sign, build and upload to TestFlight"
+  lane :testflight_build do
+    missing = SECRETS.select { |name| ENV[name].to_s.strip.empty? }
+    stop!("Missing repository secrets: #{missing.join(', ')}. Add them under Settings > Secrets and variables > Actions.") if missing.any?
+    stop!("TEAMID should be the 10-character Apple Team ID.") unless ENV["TEAMID"].match?(/\A[A-Z0-9]{10}\z/)
+
+    setup_ci if ENV["CI"]
+    api_key = app_store_connect_api_key(
+      key_id: ENV["FASTLANE_KEY_ID"],
+      issuer_id: ENV["FASTLANE_ISSUER_ID"],
+      key_content: ENV["FASTLANE_KEY"]
+    )
+
+    begin
+      unless Spaceship::ConnectAPI::BundleId.find(bundle_id)
+        UI.message("Registering #{bundle_id}")
+        Spaceship::ConnectAPI::BundleId.create(name: APP_NAME, identifier: bundle_id, platform: "IOS")
+      end
+      app = Spaceship::ConnectAPI::App.find(bundle_id)
+    rescue StandardError => e
+      stop!("App Store Connect refused the request. Check the FASTLANE_* secrets and accept any pending agreements. Apple said: #{e.message.lines.first&.strip}")
+    end
+
+    # Apple's API cannot create the app record, so this one step is done by hand.
+    unless app
+      stop!("One step left, once only: in App Store Connect choose Apps > + > New App, platform iOS, bundle ID #{bundle_id}, any SKU, and a name nobody else uses. Then run this workflow again.")
+    end
+
+    begin
+      # Shares the distribution certificate already in Match-Secrets. This lane
+      # never revokes certificates, because other apps on the account use them.
+      match(
+        type: "appstore",
+        readonly: false,
+        app_identifier: bundle_id,
+        git_basic_authorization: Base64.strict_encode64("#{ENV['GITHUB_REPOSITORY_OWNER']}:#{ENV['GH_PAT']}")
+      )
+    rescue StandardError => e
+      stop!("Signing failed. Check that MATCH_PASSWORD is the one Match-Secrets was made with and that GH_PAT can read and write that repository. Details: #{e.message.lines.first&.strip}")
+    end
+
+    build_number = latest_testflight_build_number(api_key: api_key, app_identifier: bundle_id, initial_build_number: 0) + 1
+    configure_project(
+      build_number: build_number,
+      profile: lane_context[SharedValues::MATCH_PROVISIONING_PROFILE_MAPPING][bundle_id]
+    )
+
+    gym(
+      project: PROJECT,
+      scheme: "App",
+      configuration: "Release",
+      export_method: "app-store",
+      destination: "generic/platform=iOS",
+      output_directory: File.join(ROOT, "build"),
+      output_name: "GoldenSet.ipa",
+      buildlog_path: File.join(ROOT, "build/log")
+    )
+
+    upload_to_testflight(
+      api_key: api_key,
+      ipa: File.join(ROOT, "build/GoldenSet.ipa"),
+      skip_waiting_for_build_processing: true,
+      changelog: "#{APP_NAME} #{app_version} (#{build_number}), commit #{last_git_commit[:abbreviated_commit_hash]}"
+    )
+    UI.success("Uploaded #{app_version} (#{build_number}). Apple usually needs a few minutes to process it.")
+  end
+end
