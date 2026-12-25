@@ -589,11 +589,12 @@ export class Venue {
     sea.rotation.x = -Math.PI / 2;
     sea.position.set(0, -9, -190);
     this.group.add(sea);
-    const disc = new THREE.Mesh(new THREE.CircleGeometry(11, 48), new THREE.MeshBasicMaterial({ color: '#fff3cf', fog: false }));
-    disc.position.set(-34, 30, -250);
-    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: '#ffd9a0', opacity: 0.85, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }));
-    halo.position.set(-34 * 0.88, 30 * 0.88, -250 * 0.88);
-    halo.scale.setScalar(110);
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(11, 48), new THREE.MeshBasicMaterial({ color: '#fffdf0', fog: false, toneMapped: false, transparent: true }));
+    disc.renderOrder = 1; // Over its own glow, which would tint it.
+    disc.position.set(-34, 17, -250);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: '#ffd9a0', opacity: 0.6, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }));
+    halo.position.set(-34 * 0.88, 17 * 0.88, -250 * 0.88);
+    halo.scale.setScalar(80);
     this.group.add(disc, halo);
 
     const rng = new Rng(31);

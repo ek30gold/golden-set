@@ -236,7 +236,7 @@ tbody tr { border-top: 1.5px solid #ffffff2b; }
 /* ---------------------------------------------------------------- wide screens */
 @media (min-aspect-ratio: 1/1) {
   .home { display: grid; grid-template-columns: 1fr minmax(320px, 46%); align-items: center; gap: 24px; }
-  .home::before { background: linear-gradient(to right, color-mix(in srgb, var(--deep) 60%, transparent), transparent 55%); }
+  .home::before { background: linear-gradient(to bottom, color-mix(in srgb, var(--deep) 62%, transparent), transparent 42%), linear-gradient(to right, color-mix(in srgb, var(--deep) 50%, transparent), transparent 55%); }
   .wordmark { align-self: start; font-size: min(10.5vw, 27vh, 150px); }
   .court { align-self: center; justify-self: end; }
   .versus { display: grid; grid-template-columns: 1fr minmax(320px, 46%); }

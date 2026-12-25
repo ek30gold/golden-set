@@ -88,13 +88,20 @@ const scenarios = {
     await page.evaluate(finger);
     await page.evaluate(() => {
       window.plan = (m) => ({ dx: m.bodies[1].x > 0 ? -70 : 70, dy: -150 });
-      // Start one game from victory, so the test covers a whole match without taking minutes.
+      // Start near the end. Matches run in real time, and a few deuces would add minutes.
       window.game.match.score.games = [1, 0];
+      window.game.match.score.points = [2, 0];
     });
     // Turning the phone mid-point must not disturb anything.
     await page.waitForTimeout(1500);
     await page.setViewportSize({ width: 393, height: 852 });
-    await page.locator('.result').waitFor({ timeout: 100000 });
+    await page.locator('.result').waitFor({ timeout: 100000 }).catch(async () => {
+      const state = await page.evaluate(() => {
+        const { phase, now, server, rally, score } = window.game.match;
+        return JSON.stringify({ phase, now, server, rally, points: score.points, games: score.games });
+      });
+      throw new Error(`the match did not finish: ${state}`);
+    });
     const text = await page.locator('.result').innerText();
     assert(/You beat Milo Park/.test(text), `expected to win, saw: ${text.slice(0, 60)}`);
     const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('golden-set.profile')).stars.milo);
