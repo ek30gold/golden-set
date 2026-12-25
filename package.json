@@ -1,0 +1,33 @@
+{
+  "name": "golden-set",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A sleek swipe-to-hit 3D tennis game for iPhone, iPad and the web.",
+  "scripts": {
+    "dev": "vite --host",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host",
+    "ios:sync": "npm run build && cap sync ios",
+    "balance": "bash scripts/balance.sh"
+  },
+  "dependencies": {
+    "@capacitor/app": "^9.0.3",
+    "@capacitor/core": "^9.2.1",
+    "@capacitor/haptics": "^9.0.0",
+    "@capacitor/ios": "^9.2.1",
+    "@capacitor/preferences": "^9.0.3",
+    "@fontsource-variable/archivo": "^5.3.1",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.2.1",
+    "@types/three": "^0.188.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vite-node": "^6.0.0",
+    "vitest": "^5.1.2"
+  }
+}
