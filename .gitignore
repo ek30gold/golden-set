@@ -2,4 +2,9 @@ node_modules
 dist
 .DS_Store
 *.log
-/shots
+build
+shots
+build.log
+Gemfile.lock
+fastlane/report.xml
+fastlane/README.md

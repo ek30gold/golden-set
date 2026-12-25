@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0d1038"/><stop offset=".45" stop-color="#3b2a86"/>
+      <stop offset=".8" stop-color="#c14a83"/><stop offset="1" stop-color="#ff8a5c"/>
+    </linearGradient>
+    <linearGradient id="court" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2b2a78"/><stop offset="1" stop-color="#11143f"/>
+    </linearGradient>
+    <radialGradient id="ball" cx=".36" cy=".26" r=".85">
+      <stop offset="0" stop-color="#fff6b8"/><stop offset=".45" stop-color="#ffd84a"/><stop offset="1" stop-color="#f79a2b"/>
+    </radialGradient>
+    <radialGradient id="glow"><stop offset="0" stop-color="#ffd27a" stop-opacity=".75"/><stop offset="1" stop-color="#ffb060" stop-opacity="0"/></radialGradient>
+    <linearGradient id="gleam" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff9d4d" stop-opacity=".9"/><stop offset="1" stop-color="#d8477f" stop-opacity="0"/></linearGradient>
+    <clipPath id="up"><rect width="1024" height="668"/></clipPath>
+    <clipPath id="disc"><circle cx="512" cy="500" r="286"/></clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#sky)"/>
+  <g clip-path="url(#up)">
+    <circle cx="512" cy="500" r="520" fill="url(#glow)"/>
+    <circle cx="512" cy="500" r="286" fill="url(#ball)"/>
+    <g clip-path="url(#disc)" fill="none" stroke="#fffdf0" stroke-width="30" stroke-linecap="round" transform="rotate(-24 512 500)">
+      <path d="M306 190C452 330 452 670 306 810"/><path d="M718 190C572 330 572 670 718 810"/>
+    </g>
+  </g>
+  <rect y="668" width="1024" height="356" fill="url(#court)"/>
+  <path d="M330 668H694L800 1024H224Z" fill="url(#gleam)"/>
+  <g fill="#fffdf0">
+    <rect y="655" width="1024" height="26"/>
+    <path d="M500 681H524L532 1024H492Z"/>
+    <path d="M196 681H222L62 1024H14Z"/><path d="M828 681H802L962 1024H1010Z"/>
+  </g>
+</svg>

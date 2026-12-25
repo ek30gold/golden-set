@@ -12,7 +12,8 @@
     "preview": "vite preview --host",
     "ios:sync": "npm run build && cap sync ios",
     "balance": "bash scripts/balance.sh",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "icons": "node scripts/icons.mjs"
   },
   "dependencies": {
     "@capacitor/app": "^9.0.3",

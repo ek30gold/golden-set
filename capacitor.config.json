@@ -1,0 +1,10 @@
+{
+  "appId": "com.goldenset.tennis",
+  "appName": "Golden Set",
+  "webDir": "dist",
+  "ios": {
+    "contentInset": "never",
+    "backgroundColor": "#0d1038",
+    "scrollEnabled": false
+  }
+}
