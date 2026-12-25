@@ -69,5 +69,10 @@ npm run icons      # redraws the icons from art/icon.svg
 
 - `src/sim`: the match itself (ball flight, footwork, rivals, scoring). Fixed steps, seeded, no graphics.
 - `src/render`: draws the match with Three.js. Every model is built in code.
+- `art/players`: how the players are made. `bake.py` turns MakeHuman's base body into the two files in `public/players`, and `npm run stills` photographs them for the portraits and the crowd.
 - `src/ui`, `src/controls.ts`, `src/platform`: menus, joystick and shots, sound, haptics and saving.
 - `ios`: the app shell, made with Capacitor. After changing web code, `npm run ios:sync` copies it in; the workflows do this for you.
+
+## Credits
+
+Player bodies start from the [MakeHuman](https://github.com/makehumancommunity/makehuman) base mesh, released under CC0. The kit, hair, faces, courts and crowd are made in this repository.

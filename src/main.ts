@@ -4,12 +4,12 @@ import { Match, type Hit, type MatchEvent, type MatchOptions, type Mode } from '
 import { SURFACES, type Side } from './sim/court';
 import { FORMATS, TOUR, tourForgiveness, tourFormat, type Opponent } from './sim/roster';
 import type { MatchFormat } from './sim/score';
+import { loadBodies } from './render/body';
 import { Stage } from './render/stage';
 import { THEMES } from './render/venue';
 import { Controls } from './controls';
 import { Hud } from './ui/hud';
 import { Screens, allOpponents, findOpponent, mph } from './ui/screens';
-import { renderPortraits } from './ui/portraits';
 import { sound } from './platform/audio';
 import { buzz, onBackground, setHaptics } from './platform/native';
 import { assistFactor, footworkHelp, loadProfile, myLook, myStats, nextOpponent, profile, resetProfile, saveProfile } from './profile';
@@ -109,7 +109,7 @@ class Game {
 
   start(): void {
     this.applySettings();
-    this.screens.portraits = renderPortraits(new Map(allOpponents.map(({ o }) => [o.id, o.look])));
+    this.screens.portraits = new Map(allOpponents.map(({ o }) => [o.id, `${import.meta.env.BASE_URL}players/${o.id}.webp`]));
     this.home();
     this.stage.cut(this.match);
     this.lastFrame = performance.now();
@@ -640,7 +640,7 @@ async function boot(): Promise<void> {
     Promise.all([document.fonts.load('800 40px "Archivo Variable"'), document.fonts.load('500 16px "Archivo Variable"')]),
     new Promise((r) => setTimeout(r, 2500)),
   ]);
-  await loadProfile();
+  await Promise.all([loadProfile(), loadBodies()]);
   const query = new URLSearchParams(location.search);
   const game = new Game(query.has('lite'));
   game.start();

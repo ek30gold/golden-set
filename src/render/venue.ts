@@ -3,6 +3,9 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { HALF_DOUBLES, HALF_LENGTH, HALF_WIDTH, NET_CENTRE, NET_POST, SERVICE_Z, netHeight } from '../sim/court';
 import type { VenueId } from '../sim/roster';
 import { Rng } from '../sim/rng';
+import { buildBody, seat, type Body } from './body';
+import { buildCrowd, type Seat } from './crowd';
+import { canvas, fbm, groundNormals, groundTexture, leafNormals, noise, waterNormals, type Ground } from './textures';
 
 export interface VenueTheme {
   id: VenueId;
@@ -19,44 +22,48 @@ export interface VenueTheme {
   crowd: string[];
   dust: string;
   marks: number;
+  /** Cloud cover and colour. */
+  clouds: [number, string];
 }
 
 export const THEMES: Record<VenueId, VenueTheme> = {
   rooftop: {
     id: 'rooftop',
     ui: { court: '#2a5be0', deep: '#141a4a', line: '#ffffff' },
-    court: '#2f62e6',
-    surround: '#1c2f86',
+    court: '#3f6fc9',
+    surround: '#33509c',
     lines: '#ffffff',
     wall: '#141a44',
     sky: ['#0b1140', '#43358f', '#ff9f78'],
     fog: ['#4a3a86', 45, 170],
-    sun: { color: '#fff1dc', intensity: 2.5, pos: [-9, 20, 9] },
-    ambient: { sky: '#8fa4ff', ground: '#3b2f6e', intensity: 1.5 },
+    sun: { color: '#fff4e6', intensity: 3.5, pos: [-9, 20, 9] },
+    ambient: { sky: '#d3d8ff', ground: '#7a6f96', intensity: 2.9 },
     crowd: ['#ff8a5c', '#ffd23e', '#f4f4f0', '#7fd6c2', '#8b7bff', '#ff5d7a', '#2b3a7a'],
     dust: '#9db5ff',
     marks: 0.1,
+    clouds: [0.42, '#ff9f8a'],
   },
   costa: {
     id: 'costa',
     ui: { court: '#cf5a30', deep: '#5e1f1c', line: '#fff6ea' },
-    court: '#d2683c',
-    surround: '#b9522d',
+    court: '#b8613f',
+    surround: '#a5532f',
     lines: '#fff8ee',
     wall: '#1f5a52',
     sky: ['#5f86c9', '#f3b98d', '#ffe2ae'],
     fog: ['#f6c79c', 60, 230],
-    sun: { color: '#ffd6a0', intensity: 3.4, pos: [-15, 13, -7] },
+    sun: { color: '#ffdcb0', intensity: 2.9, pos: [-15, 13, -7] },
     ambient: { sky: '#fff1e6', ground: '#c08a72', intensity: 1.6 },
     crowd: ['#ffffff', '#ffe9c9', '#ffd76a', '#ff9b6b', '#5fb0b7', '#e85d4a', '#f5c6b0'],
     dust: '#f0a277',
     marks: 0.4,
+    clouds: [0.34, '#fff0dc'],
   },
   lawn: {
     id: 'lawn',
     ui: { court: '#3f8f45', deep: '#123b2a', line: '#ffffff' },
-    court: '#62ad4b',
-    surround: '#3f8a41',
+    court: '#669a45',
+    surround: '#47793a',
     lines: '#ffffff',
     wall: '#14452f',
     sky: ['#4f9fe6', '#a9d8fb', '#f2faff'],
@@ -66,23 +73,27 @@ export const THEMES: Record<VenueId, VenueTheme> = {
     crowd: ['#ffffff', '#f7f2e4', '#e9eef7', '#ffd8d8', '#cfe4ff', '#e6d8f5', '#24513b'],
     dust: '#a8d58a',
     marks: 0.14,
+    clouds: [0.56, '#ffffff'],
   },
   aurora: {
     id: 'aurora',
     ui: { court: '#2a2f7d', deep: '#0b0f33', line: '#8dffe0' },
-    court: '#2d3490',
-    surround: '#171b57',
+    court: '#4350ab',
+    surround: '#2c3682',
     lines: '#a9ffe9',
     wall: '#0e1240',
     sky: ['#050a26', '#0f2350', '#2b6f86'],
     fog: ['#1d4a6a', 50, 190],
-    sun: { color: '#dff4ff', intensity: 2.3, pos: [7, 21, 8] },
-    ambient: { sky: '#7fd9e8', ground: '#2a2170', intensity: 1.55 },
+    sun: { color: '#eef8ff', intensity: 3.3, pos: [7, 21, 8] },
+    ambient: { sky: '#c4eef4', ground: '#6a6aa8', intensity: 2.8 },
     crowd: ['#64ffd8', '#bfe9ff', '#8b7bff', '#ffffff', '#ff7bd0', '#2b3a7a', '#ffe14d'],
     dust: '#a9ffe9',
     marks: 0.08,
+    clouds: [0, '#ffffff'],
   },
 };
+
+const FLOOR: Record<VenueId, Ground> = { rooftop: 'acrylic', costa: 'clay', lawn: 'grass', aurora: 'carpet' };
 
 const lam = (color: string, extra: THREE.MeshStandardMaterialParameters = {}) =>
   new THREE.MeshStandardMaterial({ color, roughness: 0.95, metalness: 0, ...extra });
@@ -99,11 +110,26 @@ export class Venue {
   private netAt = 0;
   private netBase!: Float32Array;
   private snow: THREE.Points | null = null;
+  private umpire: Body | null = null;
+  private sea: THREE.Texture | null = null;
+  /** The venue's own sky, blurred, as the light that fills the shadows. */
+  readonly environment: THREE.Texture;
+  private envTarget: THREE.WebGLRenderTarget;
 
-  constructor(id: VenueId, eventName: string) {
+  constructor(
+    id: VenueId,
+    eventName: string,
+    renderer: THREE.WebGLRenderer,
+  ) {
     const t = (this.theme = THEMES[id]);
-    this.buildSky(t);
-    this.group.add(new THREE.HemisphereLight(t.ambient.sky, t.ambient.ground, t.ambient.intensity));
+    const sky = this.buildSky(t);
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const dome = new THREE.Scene().add(sky);
+    this.envTarget = pmrem.fromScene(dome, 0.02, 1, 500);
+    this.environment = this.envTarget.texture;
+    pmrem.dispose();
+    this.group.add(sky);
+    this.group.add(new THREE.HemisphereLight(t.ambient.sky, t.ambient.ground, t.ambient.intensity * 0.62));
     this.sun = new THREE.DirectionalLight(t.sun.color, t.sun.intensity);
     this.sun.position.set(...t.sun.pos);
     this.sun.castShadow = true;
@@ -132,7 +158,7 @@ export class Venue {
 
   // ------------------------------------------------------------------ shared
 
-  private buildSky(t: VenueTheme): void {
+  private buildSky(t: VenueTheme): THREE.Mesh {
     const mat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
       depthWrite: false,
@@ -144,13 +170,17 @@ export class Venue {
         time: this.time,
         aurora: { value: t.id === 'aurora' ? 1 : 0 },
         stars: { value: t.id === 'aurora' || t.id === 'rooftop' ? 1 : 0 },
+        cover: { value: t.clouds[0] },
+        cloud: { value: new THREE.Color(t.clouds[1]) },
+        sunDir: { value: new THREE.Vector3(...t.sun.pos).normalize() },
       },
       vertexShader: `varying vec3 d; void main(){ d = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
       fragmentShader: `
-        varying vec3 d; uniform vec3 a,b,c; uniform float time,aurora,stars;
+        varying vec3 d; uniform vec3 a,b,c,cloud,sunDir; uniform float time,aurora,stars,cover;
         float h(vec2 p){ return fract(sin(dot(p,vec2(41.3,289.1)))*43758.5); }
         float n(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
           return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+vec2(1,1)),f.x),f.y); }
+        float f5(vec2 p){ float s=0.,k=.5; for(int i=0;i<5;i++){ s+=n(p)*k; p=p*2.03+7.1; k*=.5; } return s; }
         void main(){
           float y = max(d.y, 0.0);
           vec3 col = mix(c, b, smoothstep(0.0, 0.22, y));
@@ -159,6 +189,15 @@ export class Venue {
             vec2 g = vec2(atan(d.x,-d.z)*60., d.y*90.);
             float s = step(0.988, h(floor(g))) * smoothstep(.45,.0,length(fract(g)-.5));
             col += s * smoothstep(.12,.5,y) * .8;
+          }
+          if (cover > 0.0 && d.y > 0.0) {
+            // Clouds on a flat ceiling, lit from the sun's side.
+            vec2 p = d.xz / (d.y + .16) * 1.25 + vec2(time * .006, 3.);
+            float warp = f5(p * 1.7) * .55;
+            float q = f5(p + warp);
+            float m = smoothstep(1. - cover * 1.02, 1.05 - cover * .62, q) * smoothstep(.0, .1, d.y);
+            float shade = clamp((q - f5(p + sunDir.xz * .22 + warp)) * 3.2 + .62, 0., 1.);
+            col = mix(col, mix(mix(col, cloud, .45), cloud, shade), m * .92);
           }
           if (aurora > 0.5) {
             float x = atan(d.x,-d.z);
@@ -176,8 +215,8 @@ export class Venue {
         }`,
     });
     const sky = new THREE.Mesh(new THREE.SphereGeometry(320, 32, 24), mat);
-    sky.renderOrder = -10;
-    this.group.add(sky);
+    sky.renderOrder = 10; // After the solid scenery, so only visible sky is shaded.
+    return sky;
   }
 
   private buildCourt(t: VenueTheme): void {
@@ -187,14 +226,19 @@ export class Venue {
       g.translate(x, y, z);
       return g;
     };
-    const surround = new THREE.Mesh(flat(26, 38, 0, 0, 0), lam(t.surround, { map: this.grain(t, 26, 38, false) }));
-    surround.receiveShadow = true;
-    const inner = new THREE.Mesh(
-      flat(HALF_DOUBLES * 2, HALF_LENGTH * 2, 0, 0, 0.004),
-      lam(t.court, { map: this.grain(t, 11, 24, t.id === 'lawn'), roughness: t.id === 'aurora' ? 0.35 : 0.92 }),
+    const kind = FLOOR[t.id];
+    const floor = new THREE.Mesh(
+      flat(26, 38, 0, 0, 0),
+      new THREE.MeshStandardMaterial({
+        map: groundTexture(kind, t.court, t.surround, [HALF_DOUBLES, HALF_LENGTH]),
+        normalMap: groundNormals(kind),
+        normalScale: new THREE.Vector2(1, 1).multiplyScalar(kind === 'carpet' ? 0.35 : kind === 'acrylic' ? 0.55 : 0.9),
+        roughness: { acrylic: 0.72, clay: 0.96, grass: 0.88, carpet: 0.34 }[kind],
+        envMapIntensity: kind === 'carpet' ? 1.2 : 0.7,
+      }),
     );
-    inner.receiveShadow = true;
-    this.group.add(surround, inner);
+    floor.receiveShadow = true;
+    this.group.add(floor);
 
     const w = 0.07;
     const y = 0.009;
@@ -215,61 +259,10 @@ export class Venue {
     const mat =
       t.id === 'aurora'
         ? new THREE.MeshBasicMaterial({ color: t.lines })
-        : lam(t.lines, { emissive: new THREE.Color(t.lines), emissiveIntensity: 0.18 });
+        : lam(t.lines, { emissive: new THREE.Color(t.lines), emissiveIntensity: 0.06, roughness: 0.8 });
     const mesh = new THREE.Mesh(mergeGeometries(lines), mat);
     mesh.receiveShadow = true;
     this.group.add(mesh);
-  }
-
-  /** Fine texture so large flat colours do not look like plastic. */
-  private grain(t: VenueTheme, w: number, h: number, stripes: boolean): THREE.Texture {
-    const c = document.createElement('canvas');
-    c.width = 256;
-    c.height = 512;
-    const g = c.getContext('2d')!;
-    const rng = new Rng(9);
-    g.fillStyle = '#f3f3f3';
-    g.fillRect(0, 0, 256, 512);
-    if (stripes) {
-      for (let i = 0; i < 12; i++) {
-        g.fillStyle = i % 2 ? '#ffffff' : '#d9e4d2';
-        g.fillRect(0, (i * 512) / 12, 256, 512 / 12 + 1);
-      }
-      // Worn patches behind each baseline, as on any lawn by the second week.
-      for (const y of [26, 486]) {
-        const r = g.createRadialGradient(128, y, 4, 128, y, 66);
-        r.addColorStop(0, 'rgba(255,226,160,0.55)');
-        r.addColorStop(1, 'rgba(255,226,160,0)');
-        g.fillStyle = r;
-        g.fillRect(0, y - 40, 256, 80);
-      }
-    }
-    const n = t.id === 'costa' ? 9000 : 6500;
-    for (let i = 0; i < n; i++) {
-      const v = rng.range(0, 1);
-      g.fillStyle = v > 0.5 ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.055)';
-      g.fillRect(rng.range(0, 256), rng.range(0, 512), rng.range(0.6, 2), rng.range(0.6, 2));
-    }
-    if (t.id === 'costa') {
-      g.strokeStyle = 'rgba(255,255,255,0.10)';
-      for (let i = 0; i < 46; i++) {
-        g.lineWidth = rng.range(1, 3);
-        const x = rng.range(-20, 276);
-        const y = rng.range(0, 512);
-        g.beginPath();
-        g.moveTo(x, y);
-        g.quadraticCurveTo(x + 20, y + rng.range(-9, 9), x + rng.range(30, 70), y + rng.range(-8, 8));
-        g.stroke();
-      }
-    }
-    const tex = new THREE.CanvasTexture(c);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 8;
-    if (!stripes) {
-      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-      tex.repeat.set(w / 13, h / 26);
-    }
-    return tex;
   }
 
   private buildNet(): void {
@@ -370,8 +363,8 @@ export class Venue {
   }
 
   private buildFurniture(t: VenueTheme): void {
-    const dark = lam('#262a40', { roughness: 0.6 });
-    const pale = lam('#ffffff');
+    const dark = lam('#262a40', { roughness: 0.35, metalness: 0.6 });
+    const pale = lam('#f4f4f2', { roughness: 0.6 });
     // Umpire's chair.
     const g = new THREE.Group();
     const box = (w: number, h: number, d: number, x: number, y: number, z: number, m: THREE.Material) => {
@@ -383,16 +376,12 @@ export class Venue {
     for (const [x, z] of [[-0.36, -0.36], [0.36, -0.36], [-0.36, 0.36], [0.36, 0.36]] as const) box(0.05, 1.7, 0.05, x, 0.85, z, dark);
     box(0.84, 0.07, 0.84, 0, 1.72, 0, pale);
     box(0.07, 0.75, 0.8, -0.38, 2.1, 0, pale);
-    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.42, 6, 14), lam(t.ui.deep));
-    body.position.set(-0.08, 2.15, 0);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.15, 16, 12), lam('#e2ae85'));
-    head.position.set(-0.05, 2.68, 0);
-    const hat = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.28, 0.035, 20), pale);
-    hat.position.set(-0.05, 2.79, 0);
-    for (const m of [body, head, hat]) {
-      m.castShadow = true;
-      g.add(m);
-    }
+    this.umpire = buildBody({ skin: '#d9a078', hair: '#4a2c1c', hairStyle: 'cap', shirt: t.ui.deep, shorts: '#e9e4d8', accent: '#ffffff', height: 1, face: 'hugo' });
+    seat(this.umpire, 0, 3);
+    this.umpire.mesh.rotation.y = -Math.PI / 2;
+    this.umpire.mesh.position.set(-0.1, 1.34, 0);
+    this.umpire.mesh.scale.setScalar(1.12);
+    g.add(this.umpire.mesh);
     g.position.set(-8.1, 0, 0);
     this.group.add(g);
     // Player benches either side of the chair.
@@ -415,74 +404,64 @@ export class Venue {
   private stands(opts: { rows: number; far: boolean; sides: boolean; fill: number; step: string }): void {
     const t = this.theme;
     const rng = new Rng(77);
-    const seats: { x: number; y: number; z: number }[] = [];
+    const seats: Seat[] = [];
+    const chairs: THREE.Matrix4[] = [];
     const steps: THREE.BufferGeometry[] = [];
     const D = 0.95;
     const R = 0.52;
+    const PITCH = 0.64;
+    const step = (w: number, h: number, d: number, x: number, z: number) => {
+      const b = new THREE.BoxGeometry(w, h, d);
+      const uv = b.attributes.uv as THREE.BufferAttribute;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * Math.max(w, d) * 0.5, uv.getY(i) * h * 0.5);
+      b.translate(x, h / 2, z);
+      steps.push(b);
+    };
+    const row = (from: number, to: number, side: number, at: (u: number) => [number, number], y: number) => {
+      const turn = new THREE.Matrix4().makeRotationY(side === 2 ? Math.PI : (-side * Math.PI) / 2);
+      for (let u = from; u < to; u += PITCH) {
+        if (Math.abs(((u + 100) % 6.4) - 3.2) < 0.5) continue; // Aisles.
+        const [x, z] = at(u);
+        chairs.push(new THREE.Matrix4().makeTranslation(x, y, z).multiply(turn));
+        if (rng.chance(opts.fill)) seats.push({ x, y, z, side });
+      }
+    };
     for (let r = 0; r < opts.rows; r++) {
       const h = 1.0 + r * R;
       if (opts.far) {
         const w = 22 + r * D * 2;
-        const b = new THREE.BoxGeometry(w, h, D);
-        b.translate(0, h / 2, -18.6 - r * D);
-        steps.push(b);
-        for (let x = -w / 2 + 0.6; x < w / 2 - 0.4; x += 0.72) if (rng.chance(opts.fill)) seats.push({ x, y: h, z: -18.6 - r * D });
+        step(w, h, D, 0, -18.6 - r * D);
+        row(-w / 2 + 0.5, w / 2 - 0.3, 0, (u) => [u, -18.6 - r * D], h);
       }
-      if (r < 2) {
+      if (r < 3) {
         // Low seats behind the near player: seen in close-ups, below frame in play.
-        const b = new THREE.BoxGeometry(24, h, D);
-        b.translate(0, h / 2, 18.6 + r * D);
-        steps.push(b);
-        for (let x = -11.4; x < 11.6; x += 0.72) if (rng.chance(opts.fill)) seats.push({ x, y: h, z: 18.6 + r * D });
+        step(24, h, D, 0, 18.6 + r * D);
+        row(-11.4, 11.6, 2, (u) => [u, 18.6 + r * D], h);
       }
-      if (opts.sides) {
+      if (opts.sides)
         for (const s of [-1, 1]) {
-          const len = 36;
-          const b = new THREE.BoxGeometry(D, h, len);
-          b.translate(s * (11.6 + r * D), h / 2, 0);
-          steps.push(b);
-          for (let z = -17.4; z < 17.4; z += 0.72) if (rng.chance(opts.fill)) seats.push({ x: s * (11.6 + r * D), y: h, z });
+          step(D, h, 36, s * (11.6 + r * D), 0);
+          row(-17.4, 17.4, s, (u) => [s * (11.6 + r * D), u], h);
         }
-      }
     }
-    const st = new THREE.Mesh(mergeGeometries(steps), lam(opts.step));
+    // A back wall and rail finish the top of each stand.
+    const top = 1.0 + opts.rows * R + 0.55;
+    const edge = opts.rows * D;
+    if (opts.far) step(22 + edge * 2, top, 0.18, 0, -18.2 - edge);
+    if (opts.sides) for (const s of [-1, 1]) step(0.18, top, 36 + edge, s * (11.2 + edge), -edge / 2);
+    const st = new THREE.Mesh(mergeGeometries(steps), lam(opts.step, { normalMap: groundNormals('acrylic'), normalScale: new THREE.Vector2(0.5, 0.5) }));
+    st.receiveShadow = true;
     this.group.add(st);
 
-    const body = new THREE.CapsuleGeometry(0.19, 0.3, 4, 8);
-    body.translate(0, 0.42, 0);
-    const mat = lam('#ffffff');
-    const headGeo = new THREE.SphereGeometry(0.135, 8, 7);
-    headGeo.translate(0, 0.94, 0);
-    const headMat = lam('#ffffff');
-    for (const m of [mat, headMat]) {
-      m.onBeforeCompile = (s) => {
-        s.uniforms.uTime = this.time;
-        s.uniforms.uCheer = this.cheer;
-        s.vertexShader = s.vertexShader
-          .replace('#include <common>', '#include <common>\nuniform float uTime,uCheer;')
-          .replace(
-            '#include <begin_vertex>',
-            `#include <begin_vertex>
-             float ph = instanceMatrix[3].x*1.7 + instanceMatrix[3].z*2.3;
-             transformed.y += abs(sin(uTime*7.0 + ph))*uCheer*0.32 + sin(uTime*1.3+ph)*0.012;
-             transformed.x += sin(uTime*0.9 + ph)*0.03*transformed.y;`,
-          );
-      };
-    }
-    const bodies = new THREE.InstancedMesh(body, mat, seats.length);
-    const heads = new THREE.InstancedMesh(headGeo, headMat, seats.length);
-    const M = new THREE.Matrix4();
-    const col = new THREE.Color();
-    const skins = ['#f3d0b4', '#e2ae85', '#c98f6b', '#8a5638', '#5f3a28'];
-    seats.forEach((s, i) => {
-      const k = rng.range(0.92, 1.08);
-      M.makeScale(k, k, k).setPosition(s.x + rng.range(-0.08, 0.08), s.y, s.z);
-      bodies.setMatrixAt(i, M);
-      heads.setMatrixAt(i, M);
-      bodies.setColorAt(i, col.set(rng.pick(t.crowd)));
-      heads.setColorAt(i, col.set(rng.pick(skins)));
-    });
-    this.group.add(bodies, heads);
+    const pan = new THREE.BoxGeometry(0.5, 0.05, 0.42);
+    pan.translate(0, 0.4, 0.02);
+    const back = new THREE.BoxGeometry(0.5, 0.42, 0.05);
+    back.rotateX(-0.16);
+    back.translate(0, 0.62, -0.24);
+    const chair = new THREE.InstancedMesh(mergeGeometries([pan, back]), lam(t.wall, { roughness: 0.5 }), chairs.length);
+    chairs.forEach((m, i) => chair.setMatrixAt(i, m));
+    chair.frustumCulled = false;
+    this.group.add(chair, buildCrowd(seats, this.time, this.cheer));
   }
 
   private lightTowers(height: number, color: string): void {
@@ -505,7 +484,7 @@ export class Venue {
   // ------------------------------------------------------------------ places
 
   private rooftop(): void {
-    this.stands({ rows: 3, far: true, sides: true, fill: 0.82, step: '#232b66' });
+    this.stands({ rows: 5, far: true, sides: true, fill: 0.86, step: '#232b66' });
     this.lightTowers(8.5, '#fff3dc');
     const rng = new Rng(2024);
     // Skyline: a few shared window textures over many instanced-by-merge blocks.
@@ -584,8 +563,9 @@ export class Venue {
   }
 
   private costa(): void {
-    this.stands({ rows: 4, far: true, sides: true, fill: 0.78, step: '#e6c9a4' });
-    const sea = new THREE.Mesh(new THREE.PlaneGeometry(640, 320), new THREE.MeshBasicMaterial({ color: '#4f93b4', fog: true }));
+    this.stands({ rows: 5, far: true, sides: true, fill: 0.84, step: '#e6c9a4' });
+    this.sea = waterNormals();
+    const sea = new THREE.Mesh(new THREE.PlaneGeometry(640, 320), new THREE.MeshStandardMaterial({ color: '#1f6f94', roughness: 0.22, metalness: 0.1, normalMap: this.sea, normalScale: new THREE.Vector2(0.5, 0.5), envMapIntensity: 1.3 }));
     sea.rotation.x = -Math.PI / 2;
     sea.position.set(0, -9, -190);
     this.group.add(sea);
@@ -600,7 +580,22 @@ export class Venue {
     const rng = new Rng(31);
     // Headland stacked with houses, stepping down to the water.
     const hill = (x: number, z: number, sx: number, sy: number, sz: number, c: string) => {
-      const m = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 3), lam(c, { flatShading: true }));
+      const g = new THREE.SphereGeometry(1, 72, 40);
+      const p = g.attributes.position as THREE.BufferAttribute;
+      const cols = new Float32Array(p.count * 3);
+      const scrub = new THREE.Color('#54693a');
+      const rock = new THREE.Color(c);
+      const mix = new THREE.Color();
+      for (let i = 0; i < p.count; i++) {
+        const [px, py, pz] = [p.getX(i), p.getY(i), p.getZ(i)];
+        const n = fbm(px * 5 + pz * 3 + 20, py * 6 + pz * 4 + 20, 4);
+        const k = 0.9 + n * 0.22;
+        p.setXYZ(i, px * k, py * k, pz * k);
+        mix.copy(rock).lerp(scrub, THREE.MathUtils.smoothstep(n, 0.36, 0.56)).multiplyScalar(0.75 + n * 0.5).toArray(cols, i * 3);
+      }
+      g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+      g.computeVertexNormals();
+      const m = new THREE.Mesh(g, lam('#ffffff', { vertexColors: true }));
       m.scale.set(sx, sy, sz);
       m.position.set(x, -9, z);
       this.group.add(m);
@@ -608,6 +603,7 @@ export class Venue {
     hill(62, -84, 46, 40, 34, '#7d8a55');
     hill(112, -130, 60, 58, 40, '#a08a68');
     hill(-104, -150, 52, 26, 34, '#b79a7c');
+    const facade = facadeTexture();
     const walls = ['#fff4e4', '#ffd9b8', '#ffc2a0', '#ffe9b0', '#f7a98a'];
     for (let i = 0; i < 62; i++) {
       const u = rng.next();
@@ -620,7 +616,7 @@ export class Venue {
       const y = -9 + Math.sin(up * 1.2) * 40;
       const w = rng.range(2.6, 4.6);
       const h = rng.range(3, 5.6);
-      const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), lam(rng.pick(walls)));
+      const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), lam(rng.pick(walls), { map: facade }));
       b.position.set(x, y + h * 0.3, z);
       b.rotation.y = rng.range(-0.3, 0.3);
       const roof = new THREE.Mesh(new THREE.ConeGeometry(w * 0.8, 1.2, 4), lam('#c9603c'));
@@ -643,7 +639,7 @@ export class Venue {
   }
 
   private lawn(): void {
-    this.stands({ rows: 5, far: true, sides: true, fill: 0.9, step: '#1f5a3d' });
+    this.stands({ rows: 6, far: true, sides: true, fill: 0.92, step: '#1f5a3d' });
     const ground = new THREE.Mesh(new THREE.CircleGeometry(260, 40), lam('#5d9f4c'));
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -0.3;
@@ -684,50 +680,13 @@ export class Venue {
       if (Math.abs(x - 4) > 19 || z < -60) spots.push([x, z]);
     }
     this.trees(spots, 'round');
-    for (let i = 0; i < 9; i++) {
-      const cl = new THREE.Group();
-      const m = new THREE.MeshBasicMaterial({ color: '#ffffff', fog: false, transparent: true, opacity: 0.93 });
-      for (let j = 0; j < 5; j++) {
-        const p = new THREE.Mesh(new THREE.SphereGeometry(rng.range(4, 8), 14, 10), m);
-        p.position.set(j * 6 - 12, rng.range(-1, 1.6), rng.range(-2, 2));
-        p.scale.y = 0.55;
-        cl.add(p);
-      }
-      cl.position.set(-150 + i * 38, rng.range(44, 84), -200 + rng.range(-20, 20));
-      this.group.add(cl);
-    }
   }
 
   private aurora(): void {
-    this.stands({ rows: 4, far: true, sides: true, fill: 0.85, step: '#1a2068' });
+    this.stands({ rows: 6, far: true, sides: true, fill: 0.88, step: '#1a2068' });
     const rng = new Rng(12);
-    // Faceted peaks, snow above a noise-free line so they stay graphic.
-    for (const [dist, n, hMax, rock, snow] of [
-      [105, 15, 17, '#27407c', '#bfe6f5'],
-      [150, 13, 29, '#2f5a8c', '#8fc4dc'],
-    ] as const) {
-      for (let i = 0; i < n; i++) {
-        const a = -Math.PI * 0.98 + (i / (n - 1)) * Math.PI * 0.96;
-        const h = rng.range(hMax * 0.5, hMax);
-        const r = h * rng.range(1.0, 1.5);
-        const g = new THREE.ConeGeometry(r, h, 7, 5).toNonIndexed();
-        const p = g.attributes.position as THREE.BufferAttribute;
-        const cols = new Float32Array(p.count * 3);
-        const cr = new THREE.Color(rock);
-        const cs = new THREE.Color(snow);
-        for (let f = 0; f < p.count; f += 3) {
-          const y = (p.getY(f) + p.getY(f + 1) + p.getY(f + 2)) / 3 / h + 0.5;
-          const cc = y + ((f / 3) % 3) * 0.05 > 0.5 ? cs : cr;
-          for (let j = 0; j < 3; j++) cc.toArray(cols, (f + j) * 3);
-        }
-        g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-        g.computeVertexNormals();
-        const m = new THREE.Mesh(g, lam('#ffffff', { vertexColors: true, flatShading: true }));
-        m.position.set(Math.cos(a) * dist, h / 2 - 7, Math.sin(a) * dist);
-        m.rotation.y = rng.range(0, 6);
-        this.group.add(m);
-      }
-    }
+    this.range(100, 24, '#2a3d68', 3);
+    this.range(150, 42, '#34557f', 11);
     const ground = new THREE.Mesh(new THREE.CircleGeometry(220, 40), lam('#7fb3d6'));
     ground.rotation.x = -Math.PI / 2;
     ground.position.y = -6;
@@ -753,10 +712,37 @@ export class Venue {
     this.group.add(this.snow);
   }
 
+  /** A snowy mountain range curving round the horizon. */
+  private range(dist: number, height: number, rock: string, seed: number): void {
+    const A = 150;
+    const R = 16;
+    const g = new THREE.PlaneGeometry(1, 1, A, R);
+    const p = g.attributes.position as THREE.BufferAttribute;
+    const cols = new Float32Array(p.count * 3);
+    const [cr, cs] = [new THREE.Color(rock), new THREE.Color('#dcefff')];
+    const mix = new THREE.Color();
+    for (let j = 0; j <= R; j++)
+      for (let i = 0; i <= A; i++) {
+        const a = -Math.PI * 1.04 + (i / A) * Math.PI * 1.08;
+        const v = j / R;
+        const x = i * 0.13 + seed * 9;
+        const ridge = 1 - Math.abs(fbm(x, v * 1.4 + seed, 5) * 2 - 1);
+        const peak = 0.35 + 0.65 * fbm(i * 0.05 + seed * 3, seed, 2);
+        const h = Math.sin(Math.min(1, v * 1.02) * Math.PI) ** 1.1 * height * peak * (0.35 + ridge * 0.85);
+        const d = dist + v * height * 2.2;
+        const k = j * (A + 1) + i;
+        p.setXYZ(k, Math.cos(a) * d, h - 7, Math.sin(a) * d);
+        const snow = THREE.MathUtils.smoothstep(h / height + (noise(i * 0.9, j * 1.7) - 0.5) * 0.35, 0.16, 0.4) * (0.35 + 0.65 * THREE.MathUtils.smoothstep(ridge, 0.35, 0.75));
+        mix.copy(cr).lerp(cs, snow).toArray(cols, k * 3);
+      }
+    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    g.computeVertexNormals();
+    this.group.add(new THREE.Mesh(g, lam('#ffffff', { vertexColors: true, side: THREE.DoubleSide })));
+  }
+
   private trees(spots: readonly (readonly [number, number])[], kind: 'cypress' | 'round'): void {
     const rng = new Rng(3);
-    const crown = kind === 'cypress' ? new THREE.ConeGeometry(1, 7, 9) : new THREE.IcosahedronGeometry(3.4, 2);
-    const mesh = new THREE.InstancedMesh(crown, lam('#ffffff', { flatShading: kind === 'round' }), spots.length);
+    const mesh = new THREE.InstancedMesh(foliage(kind), lam('#ffffff', { vertexColors: true, normalMap: leafNormals(), normalScale: new THREE.Vector2(1.4, 1.4) }), spots.length);
     const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.22, 0.32, 4, 7), lam('#6b4a36'), spots.length);
     const M = new THREE.Matrix4();
     const c = new THREE.Color();
@@ -786,6 +772,7 @@ export class Venue {
 
   update(dt: number): void {
     this.time.value += dt;
+    if (this.sea) this.sea.offset.set(this.time.value * 0.012, this.time.value * 0.02);
     this.cheerTarget *= Math.exp(-dt * 0.75);
     this.cheer.value += (this.cheerTarget - this.cheer.value) * (1 - Math.exp(-dt * 7));
     if (this.netShake > 0.004) {
@@ -814,12 +801,15 @@ export class Venue {
   }
 
   dispose(): void {
+    this.umpire?.mesh.removeFromParent();
+    this.umpire?.dispose();
+    this.envTarget.dispose();
     this.group.traverse((o) => {
       if (o instanceof THREE.Mesh || o instanceof THREE.Points || o instanceof THREE.InstancedMesh) {
         o.geometry.dispose();
         for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
           const map = (m as THREE.MeshStandardMaterial).map;
-          if (map && map !== glow) map.dispose();
+          if (map && map !== glow && !(m instanceof THREE.MeshLambertMaterial)) map.dispose(); // The crowd's atlas is shared.
           m.dispose();
         }
       }
@@ -863,4 +853,51 @@ function windowTexture(litPercent: number): THREE.Texture {
   t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   return t;
+}
+
+/** Shuttered windows for the hillside houses. */
+function facadeTexture(): THREE.Texture {
+  const [c, g] = canvas(64);
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, 64, 64);
+  for (const [x, y] of [[9, 10], [38, 10], [9, 38], [38, 38]] as const) {
+    g.fillStyle = '#4d6a5c';
+    g.fillRect(x - 3, y, 23, 16);
+    g.fillStyle = '#39414c';
+    g.fillRect(x + 3, y, 11, 16);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** One tree crown, lumpy like real foliage and darker toward the inside and underside. */
+function foliage(kind: 'cypress' | 'round'): THREE.BufferGeometry {
+  const rng = new Rng(kind === 'cypress' ? 6 : 8);
+  const blobs: [number, number, number, number, number][] =
+    kind === 'cypress'
+      ? Array.from({ length: 11 }, (_, i) => [rng.range(-0.18, 0.18), -3.1 + i * 0.66, rng.range(-0.18, 0.18), 1.02 * Math.sin(0.55 + (i / 10) * 2.45) ** 0.8, 1.35])
+      : Array.from({ length: 12 }, (_, i) => {
+          const a = i * 2.4;
+          const h = i / 11;
+          const r = 2.5 * Math.sin(0.5 + h * 2.2);
+          return [Math.cos(a) * r, -1.6 + h * 4.4, Math.sin(a) * r, rng.range(1.5, 2.2), 0.9];
+        });
+  const parts = blobs.map(([x, y, z, r, sy]) => {
+    const g = new THREE.SphereGeometry(1, 14, 10);
+    const p = g.attributes.position as THREE.BufferAttribute;
+    const cols = new Float32Array(p.count * 3);
+    for (let i = 0; i < p.count; i++) {
+      const [px, py, pz] = [p.getX(i), p.getY(i), p.getZ(i)];
+      const seam = i % 15 === 14 ? i - 14 : i; // Close the sphere where its edges meet.
+      const k = r * (0.78 + noise(seam * 1.31 + x * 7, y * 5 + r) * 0.4);
+      p.setXYZ(i, x + px * k, y + py * k * sy, z + pz * k);
+      const light = 0.5 + 0.3 * py + 0.28 * noise(seam * 0.9, r * 9);
+      cols.fill(light, i * 3, i * 3 + 3);
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    g.computeVertexNormals();
+    return g;
+  });
+  return mergeGeometries(parts);
 }

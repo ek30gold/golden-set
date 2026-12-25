@@ -2,9 +2,10 @@ import * as THREE from 'three';
 import type { Look } from '../sim/roster';
 import type { PlayerBody, SwingKind } from '../sim/match';
 import { SWING_LEAD } from '../sim/match';
+import { aim, buildBody, type Body } from './body';
 
 /**
- * A stylised athlete built from primitives and posed entirely in code: two-bone
+ * An athlete posed entirely in code: a baked body on a small skeleton, two-bone
  * IK for limbs, a distance-driven run cycle, and keyed racket paths that always
  * pass through the exact point where the simulation meets the ball.
  *
@@ -12,11 +13,8 @@ import { SWING_LEAD } from '../sim/match';
  */
 
 const V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
-const UP = V(0, 1, 0);
-const UPPER_ARM = 0.29;
-const FOREARM = 0.3;
-const THIGH = 0.45;
-const SHIN = 0.46;
+const BACK = V(0, 0, 1);
+const FRONT = V(0, 0, -1);
 const RACKET_REACH = 0.5;
 
 interface Key {
@@ -92,34 +90,6 @@ const smooth = (x: number) => {
 };
 const damp = (a: number, b: number, rate: number, dt: number) => a + (b - a) * (1 - Math.exp(-rate * dt));
 
-function std(color: string, rough = 0.78): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: 0 });
-}
-
-class Limb {
-  mesh: THREE.Mesh;
-  constructor(r: number, len: number, mat: THREE.Material, r2 = r) {
-    // Tapered capsule: a cylinder with rounded joints reads as one smooth limb.
-    const pts: THREE.Vector2[] = [];
-    for (let i = 0; i <= 5; i++) {
-      const a = -Math.PI / 2 + (i / 5) * (Math.PI / 2);
-      pts.push(new THREE.Vector2(Math.cos(a) * r, -len / 2 + Math.sin(a) * r));
-    }
-    for (let i = 0; i <= 5; i++) {
-      const a = (i / 5) * (Math.PI / 2);
-      pts.push(new THREE.Vector2(Math.cos(a) * r2, len / 2 + Math.sin(a) * r2));
-    }
-    this.mesh = new THREE.Mesh(new THREE.LatheGeometry(pts, 12), mat);
-    this.mesh.castShadow = true;
-  }
-  private static d = V();
-  place(a: THREE.Vector3, b: THREE.Vector3): void {
-    this.mesh.position.addVectors(a, b).multiplyScalar(0.5);
-    Limb.d.subVectors(b, a).normalize();
-    this.mesh.quaternion.setFromUnitVectors(UP, Limb.d);
-  }
-}
-
 /** Elbow or knee position for a two-bone chain, bending toward `pole`. */
 function solveJoint(root: THREE.Vector3, end: THREE.Vector3, a: number, b: number, pole: THREE.Vector3): THREE.Vector3 {
   const d = V().subVectors(end, root);
@@ -157,16 +127,13 @@ export class Athlete {
   readonly group = new THREE.Group();
   readonly scale: number;
   private rig = new THREE.Group();
-  private parts: Record<string, Limb> = {};
-  private torso: THREE.Mesh;
-  private pelvis: THREE.Mesh;
-  private skirt: THREE.Mesh | null = null;
-  private neck: Limb;
-  private head = new THREE.Group();
-  private tail: THREE.Group | null = null;
+  private body: Body;
   private racket = new THREE.Group();
-  private hands: THREE.Mesh[] = [];
-  private shoes: THREE.Group[] = [];
+  /** Inverse resting orientation of each limb bone. */
+  private rest: Record<string, THREE.Quaternion> = {};
+  private len: { upper: number; fore: number; thigh: number; shin: number };
+  private headTurn = new THREE.Euler(0, 0, 0, 'YXZ');
+  private wrist: Record<'L' | 'R', THREE.Quaternion> = { L: new THREE.Quaternion(), R: new THREE.Quaternion() };
   private phase = 0;
   private cur = {
     hand: V(0.12, 1.05, -0.42),
@@ -179,6 +146,10 @@ export class Athlete {
     run: 0,
     shift: 0,
     tail: 0,
+    /** 1 with the palm behind the racket, -1 on the backhand side. */
+    palm: 1,
+    /** How firmly the other hand holds the racket. */
+    both: 0,
   };
   private seenSwing: PlayerBody['swing'] = null;
 
@@ -190,75 +161,21 @@ export class Athlete {
     boost = 1,
   ) {
     this.scale = 1.18 * look.height * boost;
-    const racketColor = look.accent;
-    const skin = std(look.skin, 0.65);
-    const shirt = std(look.shirt);
-    const shorts = std(look.shorts);
-    const accent = std(look.accent, 0.5);
-    const white = std('#ffffff');
-    const hair = std(look.hair, 0.9);
-
-    const limb = (name: string, r: number, len: number, mat: THREE.Material, r2?: number) => {
-      this.parts[name] = new Limb(r, len, mat, r2);
-      this.rig.add(this.parts[name].mesh);
-    };
-    for (const s of ['L', 'R']) {
-      limb(`sleeve${s}`, 0.062, UPPER_ARM * 0.5, shirt, 0.066);
-      limb(`upper${s}`, 0.04, UPPER_ARM, skin, 0.045);
-      limb(`fore${s}`, 0.031, FOREARM, skin, 0.04);
-      limb(`thigh${s}`, 0.055, THIGH, skin, 0.072);
-      limb(`short${s}`, 0.088, THIGH * 0.42, shorts, 0.092);
-      limb(`shin${s}`, 0.036, SHIN, skin, 0.054);
-      limb(`sock${s}`, 0.043, 0.13, white, 0.046);
-      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.047, 12, 10), skin);
-      hand.castShadow = true;
-      this.hands.push(hand);
-      this.rig.add(hand);
-      this.shoes.push(this.makeShoe(white, accent));
+    this.body = buildBody(look);
+    const r = this.body.rest;
+    for (const S of ['L', 'R'] as const) {
+      const span = (a: string, b: string) => r[b + S]!.clone().sub(r[a + S]!);
+      this.rest['uarm' + S] = aim(span('uarm', 'farm'), BACK).invert();
+      this.rest['farm' + S] = aim(span('farm', 'hand'), BACK).invert();
+      this.rest['thigh' + S] = aim(span('thigh', 'shin'), FRONT).invert();
+      this.rest['shin' + S] = aim(span('shin', 'foot'), FRONT).invert();
+      this.rest['hand' + S] = aim(...this.handAxes(S)).invert();
     }
-    limb('band', 0.045, 0.05, accent);
-
-    const t = new THREE.LatheGeometry(
-      [
-        [0.001, -0.27],
-        [0.13, -0.26],
-        [0.15, -0.2],
-        [0.143, -0.06],
-        [0.168, 0.1],
-        [0.186, 0.2],
-        [0.165, 0.265],
-        [0.09, 0.305],
-        [0.001, 0.315],
-      ].map(([x, y]) => new THREE.Vector2(x!, y!)),
-      20,
-    );
-    t.scale(1.08, 1, 0.74);
-    this.torso = new THREE.Mesh(t, shirt);
-    this.torso.castShadow = true;
-    // A single accent stripe across the chest keeps the players readable from afar.
-    const stripe = new THREE.Mesh(new THREE.CylinderGeometry(0.181, 0.173, 0.045, 20, 1, true), accent);
-    stripe.scale.set(1.09, 1, 0.752);
-    stripe.position.y = 0.12;
-    this.torso.add(stripe);
-    this.pelvis = new THREE.Mesh(new THREE.SphereGeometry(0.15, 16, 12), shorts);
-    this.pelvis.scale.set(1.05, 0.78, 0.8);
-    this.pelvis.castShadow = true;
-    this.rig.add(this.torso, this.pelvis);
-    if (look.skirt) {
-      const g = new THREE.CylinderGeometry(0.145, 0.27, 0.27, 20, 1, true);
-      const m = shorts.clone();
-      m.side = THREE.DoubleSide;
-      this.skirt = new THREE.Mesh(g, m);
-      this.skirt.scale.z = 0.84;
-      this.skirt.castShadow = true;
-      this.rig.add(this.skirt);
-    }
-    this.neck = new Limb(0.047, 0.1, skin);
-    this.rig.add(this.neck.mesh);
-    this.buildHead(look, skin, hair, accent);
-    this.rig.add(this.head);
-    this.buildRacket(racketColor);
-    this.rig.add(this.racket, ...this.shoes);
+    const d = (a: string, b: string) => r[a]!.distanceTo(r[b]!);
+    this.len = { upper: d('uarmR', 'farmR'), fore: d('farmR', 'handR'), thigh: d('thighR', 'shinR'), shin: d('shinR', 'footR') };
+    this.rig.add(this.body.mesh);
+    this.buildRacket(look.accent);
+    this.rig.add(this.racket);
 
     this.rig.scale.setScalar(this.scale);
     if (leftHanded) this.rig.scale.x *= -1;
@@ -266,76 +183,17 @@ export class Athlete {
     if (facing === -1) this.rig.rotation.y = Math.PI;
   }
 
-  private makeShoe(white: THREE.Material, accent: THREE.Material): THREE.Group {
-    const g = new THREE.Group();
-    const upper = new THREE.Mesh(new THREE.SphereGeometry(0.06, 14, 10), white);
-    upper.scale.set(0.86, 0.8, 1.85);
-    upper.position.set(0, 0.035, -0.045);
-    const sole = new THREE.Mesh(new THREE.SphereGeometry(0.06, 14, 8), accent);
-    sole.scale.set(0.95, 0.32, 1.98);
-    sole.position.set(0, 0.0, -0.045);
-    upper.castShadow = true;
-    g.add(upper, sole);
-    return g;
-  }
-
-  private buildHead(look: Look, skin: THREE.Material, hair: THREE.Material, accent: THREE.Material): void {
-    const R = 0.128;
-    const add = (m: THREE.Mesh, x: number, y: number, z: number, sx = 1, sy = 1, sz = 1) => {
-      m.position.set(x, y, z);
-      m.scale.set(sx, sy, sz);
-      m.castShadow = true;
-      this.head.add(m);
-      return m;
-    };
-    const ball = (r: number, mat: THREE.Material) => new THREE.Mesh(new THREE.SphereGeometry(r, 18, 14), mat);
-    add(ball(R, skin), 0, 0, 0, 0.92, 1.14, 0.98);
-    const eye = std('#1b1a20', 0.3);
-    add(ball(0.0155, eye), -0.045, 0.012, -0.119, 0.8, 1.25, 0.5);
-    add(ball(0.0155, eye), 0.045, 0.012, -0.119, 0.8, 1.25, 0.5);
-    add(ball(0.016, skin), 0, -0.022, -0.13, 0.8, 1, 1);
-    add(ball(0.026, skin), -0.117, -0.005, 0.005, 0.5, 1, 0.8);
-    add(ball(0.026, skin), 0.117, -0.005, 0.005, 0.5, 1, 0.8);
-    // Scalp: a tilted dome covering the back and top.
-    const dome = new THREE.Mesh(new THREE.SphereGeometry(R * 1.07, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.54), hair);
-    dome.rotation.x = 0.55;
-    add(dome, 0, 0.018, 0.012, 0.96, 1.12, 1.02);
-
-    if (look.hairStyle === 'cap') {
-      const crown = new THREE.Mesh(new THREE.SphereGeometry(R * 1.14, 20, 12, 0, Math.PI * 2, 0, Math.PI * 0.46), accent);
-      crown.rotation.x = 0.06;
-      add(crown, 0, 0.034, 0.004, 0.96, 1.05, 1.02);
-      const brim = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.115, 0.012, 20, 1, false, Math.PI / 2, Math.PI), accent);
-      brim.rotation.x = 0.12;
-      add(brim, 0, 0.05, -0.085, 1, 1, 1.15);
-    }
-    if (look.hairStyle === 'band' || look.hairStyle === 'pony') {
-      const band = new THREE.Mesh(new THREE.TorusGeometry(R * 1.02, 0.017, 8, 28), accent);
-      band.rotation.x = Math.PI / 2 - 0.16;
-      add(band, 0, 0.055, 0.0, 0.96, 1.02, 1.3);
-    }
-    if (look.hairStyle === 'bun') add(ball(0.062, hair), 0, 0.1, 0.13);
-    if (look.hairStyle === 'curly') {
-      const spots: [number, number, number, number][] = [
-        [0, 0.15, 0.0, 0.07], [0.075, 0.12, -0.02, 0.06], [-0.075, 0.12, -0.02, 0.06], [0.1, 0.06, 0.05, 0.06],
-        [-0.1, 0.06, 0.05, 0.06], [0, 0.1, 0.1, 0.075], [0.06, 0.0, 0.11, 0.06], [-0.06, 0.0, 0.11, 0.06],
-        [0.035, 0.14, -0.07, 0.05], [-0.035, 0.14, -0.07, 0.05],
-      ];
-      for (const [x, y, z, r] of spots) add(ball(r, hair), x, y, z);
-    }
-    if (look.hairStyle === 'pony') {
-      this.tail = new THREE.Group();
-      this.tail.position.set(0, 0.085, 0.125);
-      const l = new Limb(0.018, 0.22, hair, 0.04);
-      l.place(V(0, -0.26, 0.06), V(0, 0, 0.02));
-      this.tail.add(l.mesh);
-      this.head.add(this.tail);
-    }
+  /** Where a racket handle lies across the resting palm, and which way the fingers point. */
+  private handAxes(S: 'L' | 'R'): [THREE.Vector3, THREE.Vector3] {
+    const r = this.body.rest;
+    const fingers = r['index' + S]!.clone().add(r['pinky' + S]!).multiplyScalar(0.5).sub(r['hand' + S]!).normalize();
+    const across = r['index' + S]!.clone().sub(r['pinky' + S]!).normalize();
+    return [across.addScaledVector(fingers, 0.45).normalize(), fingers];
   }
 
   private buildRacket(color: string): void {
-    const frame = std(color, 0.35);
-    const grip = std('#f2f2ee', 0.9);
+    const frame = new THREE.MeshStandardMaterial({ color, roughness: 0.28, metalness: 0.15 });
+    const grip = new THREE.MeshStandardMaterial({ color: '#23242b', roughness: 0.9 });
     const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.019, 0.2, 10), grip);
     handle.position.y = 0.03;
     const throatGeo = new THREE.CylinderGeometry(0.009, 0.01, 0.2, 8);
@@ -518,14 +376,17 @@ export class Athlete {
       rate = 6;
     }
 
+    c.palm = damp(c.palm, armed && kind!.startsWith('bh') ? -1 : 1, 16, dt);
+    c.both = damp(c.both, armed && kind === 'bh' && tau < 0.12 ? 1 : 0, 14, dt);
+
     // ---- blend toward the target pose
     const a = 1 - Math.exp(-rate * dt);
     c.hand.lerp(hand, a);
     c.dir.lerp(dir, a).normalize();
     c.off.lerp(offhand ?? V(-0.3, 1.05, -0.32), 1 - Math.exp(-Math.min(rate, 26) * dt));
     c.yaw = damp(c.yaw, yaw, Math.min(rate, 34), dt);
-    c.lean = damp(c.lean, lean + c.run * 0.1, 12, dt);
-    const crouch = f.mood !== 'play' ? 0.01 : armed ? 0.09 : f.serving ? 0.02 : f.alert ? 0.11 : 0.05;
+    c.lean = damp(c.lean, lean + c.run * 0.1 + c.crouch * 1.1, 12, dt);
+    const crouch = f.mood !== 'play' ? 0.01 : armed ? 0.09 : f.serving ? 0.02 : f.alert ? 0.12 : 0.06;
     c.crouch = damp(c.crouch, crouch, 9, dt);
 
     // ---- hips and feet
@@ -533,10 +394,10 @@ export class Athlete {
     const hop = f.mood === 'champion' ? Math.abs(Math.sin(f.moodAge * 6)) * 0.16 : 0;
     const airborne = kind === 'serve' && tau > -0.1 && tau < 0.16 ? Math.sin(((tau + 0.1) / 0.26) * Math.PI) * 0.1 : 0;
     const bob = Math.abs(Math.sin(this.phase)) * 0.035 * c.run;
-    const hipY = 0.94 - c.crouch + idle + hop + airborne + bob;
+    const hipY = this.body.rest['hips']!.y - 0.015 - c.crouch - c.run * 0.045 + idle + hop + airborne + bob;
     const wantHip = speed > 0.6 && !armed ? THREE.MathUtils.clamp(-lx * 0.22, -0.9, 0.9) : c.yaw * 0.45;
     c.hipYaw = damp(c.hipYaw, wantHip, 9, dt);
-    const hips = V(c.shift, hipY, 0);
+    const hips = V(c.shift, hipY, c.crouch * 0.55);
     const strideLen = 0.75 + speed * 0.23;
     this.phase += (speed * dt * Math.PI * 2) / (strideLen * 2 * this.scale) + (speed < 0.2 ? 0 : 0);
 
@@ -549,92 +410,130 @@ export class Athlete {
       const foot = hipSide.clone().multiplyScalar(s * stance);
       foot.x += c.shift * 0.35;
       if (armed) foot.z += -s * c.yaw * 0.16;
-      foot.addScaledVector(vdir, Math.cos(ph) * strideLen * 0.42 * c.run);
-      foot.y = 0.045 + Math.max(0, -Math.sin(ph)) * 0.2 * c.run + hop + airborne;
+      foot.addScaledVector(vdir, Math.cos(ph) * strideLen * 0.36 * c.run);
+      foot.y = Math.max(0, -Math.sin(ph)) * (0.14 + speed * 0.035) * c.run + hop + airborne;
       feet.push(foot);
     });
 
-    // ---- torso
-    const chest = V(Math.sin(c.yaw) * -0.02, 0.36, -Math.sin(c.lean) * 0.34).add(hips);
-    chest.x += c.shift * 0.25;
-    this.torso.position.copy(hips).lerp(chest, 0.72);
-    this.torso.rotation.set(-c.lean, c.yaw, -c.shift * 0.5, 'YXZ');
-    this.pelvis.position.copy(hips);
-    this.pelvis.rotation.y = c.hipYaw;
-    if (this.skirt) {
-      this.skirt.position.copy(hips).add(V(0, -0.07, 0));
-      this.skirt.rotation.set(-lz * 0.02, c.hipYaw, lx * 0.02);
-    }
+    // ---- spine: hips, waist and chest share the turn
+    const { bones, rest } = this.body;
+    const from = (origin: THREE.Vector3, q: THREE.Quaternion, a: string, b: string) => rest[b]!.clone().sub(rest[a]!).applyQuaternion(q).add(origin);
+    const set = (n: string, p: THREE.Vector3, q: THREE.Quaternion) => {
+      bones[n]!.position.copy(p);
+      bones[n]!.quaternion.copy(q);
+    };
+    const qHips = new THREE.Quaternion().setFromEuler(new THREE.Euler(-c.lean * 0.3, c.hipYaw, 0, 'YXZ'));
+    const qChest = new THREE.Quaternion().setFromEuler(new THREE.Euler(-c.lean, c.yaw, -c.shift * 0.5, 'YXZ'));
+    const qSpine = qHips.clone().slerp(qChest, 0.5);
+    const spine = from(hips, qHips, 'hips', 'spine');
+    const chest = from(spine, qSpine, 'spine', 'chest');
+    set('hips', hips, qHips);
+    set('spine', spine, qSpine);
+    set('chest', chest, qChest);
 
-    const sideDir = V(Math.cos(c.yaw), 0, -Math.sin(c.yaw));
-    const neckBase = V(0, 0.255, 0).applyEuler(this.torso.rotation).add(this.torso.position);
-    const shR = V(0.185, 0.185, 0).applyEuler(this.torso.rotation).add(this.torso.position);
-    const shL = V(-0.185, 0.185, 0).applyEuler(this.torso.rotation).add(this.torso.position);
+    // ---- head follows the ball
+    const neck = from(chest, qChest, 'chest', 'neck');
+    const look = this.toLocal(f.ball).sub(neck);
+    look.y -= 0.2;
+    const flat = Math.hypot(look.x, look.z);
+    const yawTo = f.mood === 'play' ? THREE.MathUtils.clamp(Math.atan2(-look.x, -look.z), c.yaw * 0.6 - 1.15, c.yaw * 0.6 + 1.15) : 0;
+    const pitchTo = f.mood === 'play' ? THREE.MathUtils.clamp(Math.atan2(look.y, Math.max(0.3, flat)), -0.5, 0.7) : -headPitch;
+    this.headTurn.x = damp(this.headTurn.x, pitchTo, 12, dt);
+    this.headTurn.y = damp(this.headTurn.y, yawTo, 12, dt);
+    const qHead = new THREE.Quaternion().setFromEuler(this.headTurn);
+    const qNeck = qChest.clone().slerp(qHead, 0.5);
+    const head = from(neck, qNeck, 'neck', 'head');
+    set('neck', neck, qNeck);
+    set('head', head, qHead);
+    c.tail = damp(c.tail, THREE.MathUtils.clamp(lz * -0.1 + Math.sin(this.phase * 2) * 0.22 * c.run - pitchTo * 0.5, -0.7, 0.7), 7, dt);
+    const swish = new THREE.Quaternion().setFromEuler(new THREE.Euler(c.tail, 0, THREE.MathUtils.clamp(-lx * 0.1 + c.yaw * 0.15, -0.6, 0.6)));
+    set('tail', from(head, qHead, 'head', 'tail'), qHead.clone().multiply(swish));
 
-    // ---- arms
-    const hR = c.hand.clone();
-    const hL = c.off.clone();
-    this.arm('R', shR, hR, sideDir.clone().multiplyScalar(0.7).add(V(0, -0.75, 0.25)));
-    this.arm('L', shL, hL, sideDir.clone().multiplyScalar(-0.7).add(V(0, -0.75, 0.25)));
-    this.hands[1]!.position.copy(hR);
-    this.hands[0]!.position.copy(hL);
-
-    // ---- racket: long axis along `dir`, face toward the net
+    // ---- arms and racket
+    const out = V(Math.cos(c.yaw), 0, -Math.sin(c.yaw));
+    const grip = this.arm('R', c.hand, c.dir, 1, chest, qChest, out);
+    this.arm('L', c.off, c.dir, c.both, chest, qChest, out);
     const y = c.dir;
     const z = V(0, 0, -1).addScaledVector(y, y.z).normalize();
     if (z.lengthSq() < 0.01) z.set(0, 1, 0);
-    const x = V().crossVectors(y, z);
-    this.racket.position.copy(hR);
-    this.racket.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+    this.racket.position.copy(grip);
+    this.racket.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(V().crossVectors(y, z), y, z));
 
     // ---- legs
-    [-1, 1].forEach((s, i) => {
-      const n = s === -1 ? 'L' : 'R';
-      const hip = hips.clone().addScaledVector(hipSide, s * 0.085);
-      const ankle = feet[i]!.clone().add(V(0, 0.05, 0));
-      const fwd = V(-Math.sin(c.hipYaw) + s * 0.18, 0, -Math.cos(c.hipYaw));
-      const knee = solveJoint(hip, ankle, THIGH, SHIN, fwd);
-      this.parts[`thigh${n}`]!.place(knee, hip);
-      this.parts[`short${n}`]!.place(hip.clone().lerp(knee, 0.44), hip.clone().lerp(knee, 0.04));
-      this.parts[`shin${n}`]!.place(ankle, knee);
-      this.parts[`sock${n}`]!.place(ankle.clone().add(V(0, 0.01, 0)), ankle.clone().lerp(knee, 0.24));
-      const shoe = this.shoes[i]!;
-      shoe.position.copy(ankle).add(V(0, -0.055, 0));
-      const lift = ankle.y - 0.095 - hop - airborne;
-      shoe.rotation.set(-lift * 2.6, c.hipYaw - s * 0.16, 0, 'YXZ');
+    ([-1, 1] as const).forEach((s, i) => {
+      const S = s === -1 ? 'L' : 'R';
+      const hip = from(hips, qHips, 'hips', 'thigh' + S);
+      const lift = feet[i]!.y - hop - airborne;
+      const toe = c.hipYaw - s * 0.1;
+      const ankle = feet[i]!.clone();
+      ankle.y += rest['foot' + S]!.y + lift * 0.25;
+      const knee = solveJoint(hip, ankle, this.len.thigh, this.len.shin, V(-Math.sin(c.hipYaw) + s * 0.16, 0, -Math.cos(c.hipYaw)));
+      const pole = V(-Math.sin(c.hipYaw) + s * 0.16, 0.0, -Math.cos(c.hipYaw));
+      set('thigh' + S, hip, aim(knee.clone().sub(hip), pole).multiply(this.rest['thigh' + S]!));
+      set('shin' + S, knee, aim(ankle.clone().sub(knee), pole).multiply(this.rest['shin' + S]!));
+      set('foot' + S, ankle, new THREE.Quaternion().setFromEuler(new THREE.Euler(-lift * 2.8, toe, 0, 'YXZ')));
     });
-
-    // ---- head follows the ball
-    const headPos = neckBase.clone().add(V(0, 0.16, -0.02 - c.lean * 0.06));
-    this.neck.place(neckBase.clone().add(V(0, -0.02, 0)), headPos.clone().add(V(0, -0.06, 0)));
-    this.head.position.copy(headPos);
-    const look = this.toLocal(f.ball).sub(headPos);
-    const flat = Math.hypot(look.x, look.z);
-    const yawTo = f.mood === 'play' ? THREE.MathUtils.clamp(Math.atan2(-look.x, -look.z), -1.15, 1.15) : 0;
-    const pitchTo =
-      f.mood === 'play' ? THREE.MathUtils.clamp(Math.atan2(look.y, Math.max(0.3, flat)), -0.6, 0.8) : -headPitch;
-    this.head.rotation.set(
-      damp(this.head.rotation.x, pitchTo, 12, dt),
-      damp(this.head.rotation.y, yawTo, 12, dt),
-      0,
-      'YXZ',
-    );
-    if (this.tail) {
-      c.tail = damp(c.tail, THREE.MathUtils.clamp(lz * -0.12 + Math.sin(this.phase * 2) * 0.2 * c.run, -0.8, 0.8), 7, dt);
-      this.tail.rotation.set(c.tail, 0, THREE.MathUtils.clamp(-lx * 0.1, -0.6, 0.6));
-    }
   }
 
-  private arm(n: 'L' | 'R', shoulder: THREE.Vector3, hand: THREE.Vector3, pole: THREE.Vector3): void {
-    const elbow = solveJoint(shoulder, hand, UPPER_ARM, FOREARM, pole);
-    this.parts[`upper${n}`]!.place(elbow, shoulder);
-    this.parts[`sleeve${n}`]!.place(shoulder.clone().lerp(elbow, 0.56), shoulder.clone().lerp(elbow, 0.04));
-    this.parts[`fore${n}`]!.place(hand, elbow);
-    if (n === 'R') this.parts['band']!.place(hand.clone().lerp(elbow, 0.16), hand.clone().lerp(elbow, 0.32));
+  /**
+   * Solve one arm so its palm reaches `target`. `hold` blends the hand from relaxed
+   * to wrapped round a handle pointing along `handle`. Returns where the palm ended up.
+   */
+  private arm(S: 'L' | 'R', target: THREE.Vector3, handle: THREE.Vector3, hold: number, chest: THREE.Vector3, qChest: THREE.Quaternion, out: THREE.Vector3): THREE.Vector3 {
+    const { bones, rest } = this.body;
+    const side = S === 'R' ? 1 : -1;
+    const from = (origin: THREE.Vector3, q: THREE.Quaternion, a: string, b: string) => rest[b + S]!.clone().sub(rest[a + S]!).applyQuaternion(q).add(origin);
+    // The collarbone lifts with a raised arm.
+    const clav = rest['clav' + S]!.clone().sub(rest['chest']!).applyQuaternion(qChest).add(chest);
+    const raise = THREE.MathUtils.clamp((target.y - clav.y) * 0.9 + 0.12, 0, 0.5);
+    const across = THREE.MathUtils.clamp(-side * (target.x * out.x + target.z * out.z) * 0.6, -0.1, 0.35);
+    const qClav = qChest.clone().multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(0, side * across, side * raise)));
+    const shoulder = from(clav, qClav, 'clav', 'uarm');
+
+    const palmAt = rest['grip' + S]!.clone().sub(rest['hand' + S]!);
+    const wrist = target.clone().sub(palmAt.clone().applyQuaternion(this.wrist[S]));
+    const pole = out.clone().multiplyScalar(side * 0.7).add(V(0, -0.75, 0.3));
+    const elbow = solveJoint(shoulder, wrist, this.len.upper, this.len.fore, pole);
+    const fore = wrist.clone().sub(elbow).normalize();
+    const bend = elbow.clone().sub(shoulder.clone().add(wrist).multiplyScalar(0.5)).add(pole.multiplyScalar(0.03));
+    const qUpper = aim(elbow.clone().sub(shoulder), bend).multiply(this.rest['uarm' + S]!);
+    const qFore = aim(fore, bend).multiply(this.rest['farm' + S]!);
+
+    let qHand = qFore.clone();
+    if (hold > 0.01) {
+      // Fingers carry on from the forearm; when the two line up, the palm decides the roll.
+      const [axis, fingers] = this.handAxes(S);
+      const palm = V().crossVectors(axis, fingers);
+      const sign = palm.x * side < 0 ? 1 : -1; // Resting palms face the body.
+      const facing = V(0, 0, -1).multiplyScalar(sign * (S === 'R' ? this.cur.palm : -this.cur.palm));
+      const hint = fore.clone().addScaledVector(V().crossVectors(facing, handle), 0.55);
+      qHand = qHand.slerp(aim(handle, hint).multiply(this.rest['hand' + S]!), hold);
+    }
+    this.wrist[S].copy(qHand);
+
+    // Spread the wrist's roll along the forearm, as the two bones there do.
+    const rel = qFore.clone().invert().multiply(qHand);
+    const along = rest['hand' + S]!.clone().sub(rest['farm' + S]!).normalize();
+    const d = along.dot(V(rel.x, rel.y, rel.z));
+    const twist = new THREE.Quaternion(along.x * d, along.y * d, along.z * d, rel.w).normalize();
+    if (twist.w < 0) twist.set(-twist.x, -twist.y, -twist.z, -twist.w);
+    const qTwist = qFore.clone().multiply(new THREE.Quaternion().slerp(twist, 0.6));
+
+    const set = (n: string, p: THREE.Vector3, q: THREE.Quaternion) => {
+      bones[n + S]!.position.copy(p);
+      bones[n + S]!.quaternion.copy(q);
+    };
+    set('clav', clav, qClav);
+    set('uarm', shoulder, qUpper);
+    set('farm', elbow, qFore);
+    set('twist', from(elbow, qFore, 'farm', 'twist'), qTwist);
+    set('hand', wrist, qHand);
+    return palmAt.applyQuaternion(qHand).add(wrist);
   }
 
   dispose(): void {
-    this.group.traverse((o) => {
+    this.body.dispose();
+    this.racket.traverse((o) => {
       if (o instanceof THREE.Mesh) o.geometry.dispose();
     });
     this.group.removeFromParent();

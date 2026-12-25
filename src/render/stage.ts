@@ -4,7 +4,8 @@ import type { Look, VenueId } from '../sim/roster';
 import type { Match } from '../sim/match';
 import { Athlete, type Mood } from './athlete';
 import { Effects } from './effects';
-import { Venue } from './venue';
+import { feltTexture } from './textures';
+import { glowTexture, Venue } from './venue';
 
 export type Shot = 'play' | 'menu' | 'versus' | 'victory' | 'locker';
 
@@ -30,23 +31,26 @@ export class Stage {
   private clock = 0;
   private spin = 0;
   private moods: [Mood, Mood] = ['play', 'play'];
+  /** Soft dark patch that seats each player on the court. */
+  private grounding: THREE.Mesh[] = [];
   private moodAt = 0;
   private pixelRatio: number;
+  private drawnAt = -1;
   private slowFrames = 0;
   private frames = 0;
 
   /** `lite` is for automated tests on machines with no graphics hardware. */
-  constructor(canvas: HTMLCanvasElement, lite = false) {
+  constructor(canvas: HTMLCanvasElement, private readonly lite = false) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: !lite, powerPreference: 'high-performance' });
     this.renderer.shadowMap.enabled = !lite;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.NeutralToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    this.renderer.toneMappingExposure = 0.94;
     this.pixelRatio = lite ? 0.2 : Math.min(window.devicePixelRatio || 1, 2);
 
     this.ball = new THREE.Mesh(
       new THREE.SphereGeometry(BALL_VISUAL, 20, 16),
-      new THREE.MeshStandardMaterial({ color: '#dcff3a', emissive: '#b6e000', emissiveIntensity: 0.55, roughness: 0.7 }),
+      new THREE.MeshStandardMaterial({ map: feltTexture(), emissive: '#b6e000', emissiveIntensity: 0.32, roughness: 0.95 }),
     );
     this.ball.castShadow = true;
     // A soft blob straight below the ball: the sun's own shadow lands too far away to judge height by.
@@ -54,13 +58,23 @@ export class Stage {
     this.ballShadow = new THREE.Mesh(new THREE.CircleGeometry(BALL_VISUAL * 1.25, 20), blob);
     this.ballShadow.rotation.x = -Math.PI / 2;
     this.scene.add(this.ball, this.ballShadow);
+    for (let i = 0; i < 2; i++) {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(1.9, 1.5), new THREE.MeshBasicMaterial({ color: '#000000', map: glowTexture(), transparent: true, opacity: 0.5, depthWrite: false }));
+      m.rotation.x = -Math.PI / 2;
+      m.position.y = 0.012;
+      this.grounding.push(m);
+      this.scene.add(m);
+    }
     this.effects = new Effects(this.scene);
     this.resize();
   }
 
   setVenue(id: VenueId, eventName: string): void {
     this.venue?.dispose();
-    this.venue = new Venue(id, eventName);
+    this.venue = new Venue(id, eventName, this.renderer);
+    this.scene.environment = this.venue.environment;
+    // Dusk skies would dye everything their own colour; the floodlights do more of the work there.
+    this.scene.environmentIntensity = id === 'rooftop' || id === 'aurora' ? 0.4 : 0.9;
     this.scene.add(this.venue.group);
     const f = this.venue.theme.fog;
     this.scene.fog = new THREE.Fog(f[0], f[1], f[2]);
@@ -185,7 +199,11 @@ export class Stage {
       const server = match.server;
       const lastHitter = match.phase === 'rally' ? (match.bodies[0].plan ? 1 : 0) : -1;
       this.athletes.forEach((a, i) => {
-        a.setVisible(!(this.shot === 'versus' && i === 0));
+        const shown = !(this.shot === 'versus' && i === 0);
+        a.setVisible(shown);
+        this.grounding[i]!.visible = shown;
+        this.grounding[i]!.position.x = match.bodies[i as Side].x;
+        this.grounding[i]!.position.z = match.bodies[i as Side].z;
         a.update({
           body: match.bodies[i as Side],
           now: match.now,
@@ -225,15 +243,20 @@ export class Stage {
       this.camera.fov = this.camFov;
       this.camera.updateProjectionMatrix();
     }
+    // Without graphics hardware, drawing every frame would starve the game itself.
+    if (this.lite && this.clock - this.drawnAt < 0.12) return;
+    this.drawnAt = this.clock;
     this.renderer.render(this.scene, this.camera);
   }
 
-  /** Drop resolution one notch if the device cannot hold a smooth frame rate. */
+  /** Drop quality one notch if the device cannot hold a smooth frame rate. */
   private adapt(dt: number): void {
     this.frames++;
     if (this.frames < 90 || dt > 0.25) return;
     this.slowFrames = dt > 1 / 45 ? this.slowFrames + 1 : Math.max(0, this.slowFrames - 0.5);
-    if (this.slowFrames > 50 && this.pixelRatio > 1) {
+    if (this.slowFrames > 50 && (this.pixelRatio > 1 || this.venue.sun.castShadow)) {
+      // Then give up sun shadows; the soft patch under each player remains.
+      if (this.pixelRatio <= 1) this.venue.sun.castShadow = false;
       this.pixelRatio = Math.max(1, this.pixelRatio - 0.35);
       this.slowFrames = 0;
       this.frames = 0;
