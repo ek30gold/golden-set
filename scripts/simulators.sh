@@ -1,23 +1,42 @@
 #!/usr/bin/env bash
 # Installs a simulator build on one iPhone and one iPad, checks that it stays
-# running, and saves a screenshot of each to shots/.
-set -euo pipefail
+# running, and saves screenshots to shots/. Every step has a time limit, because
+# simctl can wait forever on a busy machine.
+set -uo pipefail
 app="$1"
 id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")
 mkdir -p shots
 
-run() {
-  local kind="$1" device
-  device=$(xcrun simctl list devices available | grep "$kind" | head -1 | grep -oE '[0-9A-F-]{36}')
-  xcrun simctl bootstatus "$device" -b >/dev/null
-  xcrun simctl install "$device" "$app"
-  xcrun simctl launch "$device" "$id"
-  sleep 40
-  xcrun simctl io "$device" screenshot "shots/$kind.png"
-  xcrun simctl spawn "$device" launchctl list | grep -q "$id" || { echo "::error::$kind: the app is no longer running"; return 1; }
-  echo "$kind: still running after 40 seconds"
-  xcrun simctl shutdown "$device"
+say() { echo "[$(date +%T)] $*"; }
+
+# limit <seconds> <command...>: macOS has no `timeout`; the alarm survives exec.
+limit() { perl -e 'alarm shift; exec @ARGV or die "cannot run: $!"' "$@"; }
+
+check() {
+  local kind="$1" device pid
+  device=$(xcrun simctl list devices available | grep "$kind" | head -1 | grep -oE '[0-9A-F]{8}-[0-9A-F-]{27}')
+  [ -n "$device" ] || { say "$kind: no such simulator"; return 1; }
+  say "$kind: starting $device"
+  limit 420 xcrun simctl bootstatus "$device" -b | tail -3 || { say "$kind: did not start"; return 1; }
+  say "$kind: installing"
+  limit 120 xcrun simctl install "$device" "$app" || { say "$kind: did not install"; return 1; }
+  say "$kind: launching"
+  pid=$(limit 120 xcrun simctl launch "$device" "$id" | awk '{print $NF}')
+  [ -n "$pid" ] || { say "$kind: did not launch"; return 1; }
+  for shot in 1 2; do
+    sleep 20
+    limit 60 xcrun simctl io "$device" screenshot "shots/$kind-$shot.png" || say "$kind: screenshot $shot failed"
+  done
+  # Simulator apps are ordinary processes on the Mac.
+  kill -0 "$pid" 2>/dev/null || { say "$kind: the app quit"; return 1; }
+  say "$kind: still running after 40 seconds"
+  limit 60 xcrun simctl shutdown "$device"
+  return 0
 }
 
-run iPhone
-run iPad
+failed=()
+for kind in iPhone iPad; do check "$kind" || failed+=("$kind"); done
+if [ ${#failed[@]} -gt 0 ]; then
+  echo "::error::Simulator check failed on: ${failed[*]}"
+  exit 1
+fi
