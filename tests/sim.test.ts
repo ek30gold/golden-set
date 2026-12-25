@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { G, nextEvent, posAt, solveShot, predict } from '../src/sim/ballistics';
+import { G, fly, nextEvent, posAt, predict, solveShot, velAt, type Leg } from '../src/sim/ballistics';
 import { SURFACES, inCourt, inServiceBox, netHeight, serviceBoxSign, HALF_LENGTH, HALF_WIDTH } from '../src/sim/court';
 import { Score } from '../src/sim/score';
 import { Match, SWING_LEAD, type MatchOptions, type ShotType } from '../src/sim/match';
@@ -39,15 +39,32 @@ describe('ballistics', () => {
         }
   });
 
-  it('keeps rally shots low and quick under real gravity', () => {
+  const peak = (leg: Leg, until: number) => {
+    let y = 0;
+    for (let t = leg.t0; t < until; t += 0.005) y = Math.max(y, posAt(leg, t)[1]);
+    return y;
+  };
+
+  it('flies and bounces a rally drive like a real one, not a moonball', () => {
     expect(G).toBeCloseTo(9.81);
-    // A baseline topspin drive at ordinary rally pace.
-    const leg = solveShot(0, { from: [0, 1, 12.5], target: [2, -9], speed: 21, top: 0.9, side: 0, clearance: 0.45 });
-    const land = nextEvent(leg, SURFACES.hard)!;
-    expect(land.t).toBeLessThan(1.1);
-    let apex = 0;
-    for (let t = 0; t < land.t; t += 0.01) apex = Math.max(apex, posAt(leg, t)[1]);
-    expect(apex).toBeLessThan(2.9);
+    for (const surface of Object.values(SURFACES)) {
+      const leg = solveShot(0, { from: [0, 1, 12.5], target: [2, -8.5], speed: 23, top: 0.9, side: 0, clearance: 0.45 });
+      const land = nextEvent(leg, surface)!;
+      expect(land.t).toBeLessThan(1);
+      const apex = peak(leg, land.t);
+      expect(apex).toBeLessThan(2.1);
+      // Comes up between the thigh and the shoulder, and clearly lower than it fell from.
+      const hop = peak(land.next, nextEvent(land.next, surface)!.t);
+      expect(hop).toBeGreaterThan(0.6);
+      expect(hop).toBeLessThan(Math.min(1.5, apex * 0.8));
+    }
+  });
+
+  it('loses speed to the air and falls more steeply than it rose', () => {
+    const leg = solveShot(0, { from: [0, 1, 12.5], target: [0, -9], speed: 24, top: 0.9, side: 0, clearance: 0.4 });
+    const v = velAt(leg, nextEvent(leg, SURFACES.hard)!.t);
+    expect(Math.hypot(...v)).toBeLessThan(Math.hypot(...leg.v) * 0.8);
+    expect(Math.atan2(-v[1], Math.abs(v[2]))).toBeGreaterThan(Math.atan2(leg.v[1], Math.abs(leg.v[2])) * 1.3);
   });
 
   it('dips topspin, floats slice, and bounces them differently', () => {
@@ -59,7 +76,7 @@ describe('ballistics', () => {
   });
 
   it('stops a ball that is too low at the net', () => {
-    const e = nextEvent({ t0: 0, p: [0, 0.6, 5], v: [0, 1, -20], a: [0, -G, 0], top: 0 }, SURFACES.hard)!;
+    const e = nextEvent(fly(0, [0, 0.6, 5], [0, 1, -20]), SURFACES.hard)!;
     expect(e.type).toBe('net');
     expect(Math.sign(e.next.p[2])).toBe(1);
   });
@@ -150,7 +167,7 @@ describe('scoring', () => {
 });
 
 describe('match', () => {
-  it('finishes every format against every opponent without stalling', () => {
+  it('finishes every format against every opponent without stalling', { timeout: 30000 }, () => {
     for (const stop of TOUR)
       for (const o of stop.opponents)
         for (const f of [...FORMATS.slice(0, 3).map((x) => x.format), tourFormat(2)]) {

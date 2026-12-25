@@ -5,6 +5,7 @@ import type { VenueTheme } from './venue';
 import { glowTexture } from './venue';
 
 const TRAIL = 26;
+const TRAIL_TIME = 0.17;
 const PARTICLES = 260;
 const ACCENT = new THREE.Color('#d9ff43');
 const WHITE = new THREE.Color('#ffffff');
@@ -25,7 +26,7 @@ interface Particle {
 export class Effects {
   private group = new THREE.Group();
   private trail: THREE.Mesh;
-  private trailPts: THREE.Vector3[] = [];
+  private trailPts: { p: THREE.Vector3; t: number }[] = [];
   private trailColor = new THREE.Color('#ffffff');
   private trailGain = 0.4;
   private ring: THREE.Mesh;
@@ -240,8 +241,9 @@ export class Effects {
     this.trail.visible = visible && match.phase !== 'ready';
     if (match.phase === 'ready' || match.phase === 'toss') this.trailPts = [];
     else {
-      this.trailPts.unshift(ball.clone());
-      if (this.trailPts.length > TRAIL) this.trailPts.pop();
+      this.trailPts.unshift({ p: ball.clone(), t: match.now });
+      // A length of time, not a count of frames, so it matches on every screen.
+      while (this.trailPts.length > TRAIL || match.now - this.trailPts.at(-1)!.t > TRAIL_TIME) this.trailPts.pop();
     }
     const pos = this.trail.geometry.attributes.position as THREE.BufferAttribute;
     const col = this.trail.geometry.attributes.color as THREE.BufferAttribute;
@@ -250,14 +252,14 @@ export class Effects {
     const view = new THREE.Vector3();
     const n = this.trailPts.length;
     for (let i = 0; i < TRAIL; i++) {
-      const a = this.trailPts[Math.min(i, Math.max(0, n - 1))] ?? ball;
-      const b = this.trailPts[Math.min(i + 1, Math.max(0, n - 1))] ?? ball;
+      const a = this.trailPts[Math.min(i, Math.max(0, n - 1))]?.p ?? ball;
+      const b = this.trailPts[Math.min(i + 1, Math.max(0, n - 1))]?.p ?? ball;
       dir.subVectors(b, a);
       view.subVectors(cam.position, a);
       side.crossVectors(dir, view);
       if (side.lengthSq() < 1e-8) side.set(1, 0, 0);
-      const u = i / (TRAIL - 1);
-      side.normalize().multiplyScalar(0.095 * (1 - u) * (0.7 + this.trailGain * 0.5));
+      const u = Math.min(1, i / Math.max(1, n - 1));
+      side.normalize().multiplyScalar(0.07 * (1 - u) * (0.7 + this.trailGain * 0.5));
       pos.setXYZ(i * 2, a.x + side.x, a.y + side.y, a.z + side.z);
       pos.setXYZ(i * 2 + 1, a.x - side.x, a.y - side.y, a.z - side.z);
       const alpha = n > 1 ? (1 - u) ** 1.6 * this.trailGain : 0;

@@ -9,7 +9,10 @@ import { glowTexture, Venue } from './venue';
 
 export type Shot = 'play' | 'menu' | 'versus' | 'victory' | 'locker';
 
-const BALL_VISUAL = BALL_R * 1.75;
+/** Drawn larger than life so it reads on a phone, but small enough to look fast. */
+const BALL_VISUAL = 0.078;
+/** It never shrinks below this many pixels across, however far away. */
+const BALL_PIXELS = 3.8;
 
 /** Owns the WebGL scene: venue, athletes, ball and camera. Reads the match, never changes it. */
 export class Stage {
@@ -180,17 +183,21 @@ export class Stage {
     return { x: ((v.x + 1) / 2) * window.innerWidth, y: ((1 - v.y) / 2) * window.innerHeight };
   }
 
-  /** `simDt` is slowed match time; `dt` is real time. */
-  render(match: Match, dt: number, simDt: number, showCue: boolean): void {
+  /** `simDt` is slowed match time; `dt` is real time; `ahead` is how far this frame falls past the last match step. */
+  render(match: Match, dt: number, simDt: number, showCue: boolean, ahead = 0): void {
     this.clock += dt;
     this.adapt(dt);
-    const p = match.ball;
+    const p = match.ballAt(ahead);
     const pos = new THREE.Vector3(...p);
+    const perPixel = (2 * Math.tan((this.camera.fov * Math.PI) / 360) * this.camera.position.distanceTo(pos)) / window.innerHeight;
+    const size = Math.max(1, (perPixel * BALL_PIXELS) / 2 / BALL_VISUAL);
+    this.ball.scale.setScalar(size);
     this.ball.position.copy(pos);
-    this.ball.rotation.x += simDt * 14;
+    this.ball.position.y += BALL_VISUAL * size - BALL_R; // Sit on the court, not in it.
+    this.ball.rotation.x += simDt * -Math.sign(match.ballVelocity[2]) * match.leg.top * -40;
     this.ballShadow.position.set(p[0], 0.014, p[2]);
     const h = Math.max(0, p[1]);
-    this.ballShadow.scale.setScalar(1 + h * 0.22);
+    this.ballShadow.scale.setScalar(size * (1 + h * 0.22));
     (this.ballShadow.material as THREE.MeshBasicMaterial).opacity = 0.42 / (1 + h * 0.4);
     const hideBall = this.shot === 'versus' || this.shot === 'locker' || this.shot === 'victory';
     this.ball.visible = this.ballShadow.visible = !hideBall;
@@ -199,19 +206,21 @@ export class Stage {
       const server = match.server;
       const lastHitter = match.phase === 'rally' ? (match.bodies[0].plan ? 1 : 0) : -1;
       this.athletes.forEach((a, i) => {
+        const b = match.bodies[i as Side];
+        const body = { ...b, x: b.x + b.vx * ahead, z: b.z + b.vz * ahead };
         const shown = !(this.shot === 'versus' && i === 0);
         a.setVisible(shown);
         this.grounding[i]!.visible = shown;
-        this.grounding[i]!.position.x = match.bodies[i as Side].x;
-        this.grounding[i]!.position.z = match.bodies[i as Side].z;
+        this.grounding[i]!.position.x = body.x;
+        this.grounding[i]!.position.z = body.z;
         a.update({
-          body: match.bodies[i as Side],
-          now: match.now,
+          body,
+          now: match.now + ahead,
           dt: Math.max(simDt, dt * 0.15),
           ball: pos,
           serving: match.phase === 'ready' && server === i && match.opts.mode !== 'rally' && !(match.opts.mode === 'practice' && server === 1),
           tossing: match.phase === 'toss' && server === i,
-          tossAt: match.phase === 'toss' ? match.now - match.leg.t0 : 0,
+          tossAt: match.phase === 'toss' ? match.now + ahead - match.leg.t0 : 0,
           mood: this.shot === 'versus' || this.shot === 'locker' ? 'pose' : this.moods[i as Side],
           moodAge: this.clock - this.moodAt,
           alert: match.phase !== 'dead' && lastHitter !== i,

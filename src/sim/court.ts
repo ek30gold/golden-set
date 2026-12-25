@@ -6,7 +6,7 @@ export const SERVICE_Z = 6.4;
 export const NET_CENTRE = 0.914;
 export const NET_POST = 1.07;
 export const NET_HALF_SPAN = 6.4;
-export const BALL_R = 0.06;
+export const BALL_R = 0.033;
 /** Where the back fence stops the ball. */
 export const WALL_Z = 17.6;
 
@@ -24,17 +24,17 @@ export function netHeight(x: number): number {
 export interface Surface {
   id: 'hard' | 'clay' | 'grass' | 'carpet';
   label: string;
-  /** Vertical restitution. */
+  /** Vertical restitution. Rally balls skid in at an angle and rebound a little livelier than a dropped one. */
   bounce: number;
-  /** Horizontal speed kept through the bounce. */
-  skid: number;
+  /** Grip on the ball: more slows it down and turns it over into topspin. */
+  friction: number;
 }
 
 export const SURFACES: Record<Surface['id'], Surface> = {
-  hard: { id: 'hard', label: 'Hard', bounce: 0.71, skid: 0.72 },
-  clay: { id: 'clay', label: 'Clay', bounce: 0.75, skid: 0.62 },
-  grass: { id: 'grass', label: 'Grass', bounce: 0.62, skid: 0.8 },
-  carpet: { id: 'carpet', label: 'Glass', bounce: 0.67, skid: 0.8 },
+  hard: { id: 'hard', label: 'Hard', bounce: 0.8, friction: 0.6 },
+  clay: { id: 'clay', label: 'Clay', bounce: 0.86, friction: 0.8 },
+  grass: { id: 'grass', label: 'Grass', bounce: 0.71, friction: 0.42 },
+  carpet: { id: 'carpet', label: 'Glass', bounce: 0.76, friction: 0.48 },
 };
 
 /** Is a landing point inside the singles court on side `s`? Lines count as in. */

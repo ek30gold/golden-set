@@ -43,6 +43,7 @@ class Game {
   private debt = 0;
   private slow = 1;
   private slowUntil = 0;
+  private slowEase = 9;
   private rally = { score: 0, streak: 0, lives: 3, hits: 0 };
   private coach = { step: 0, done: 0, left: false, right: false, shots: new Set<string>() };
   private timers = new Set<number>();
@@ -90,7 +91,7 @@ class Game {
         if (!this.live) return;
         // The simulation is up to a frame behind the finger.
         const since = Math.min((performance.now() - this.lastFrame) / 1000, 0.05);
-        this.match.release(this.match.now + since * this.tempo);
+        this.match.release(this.match.now + this.debt + since * this.tempo);
       },
       drag: (dx) => {
         if (this.stage.shot === 'locker') this.stage.rotateLocker(-dx * 0.012);
@@ -130,9 +131,9 @@ class Game {
 
   private frame(t: number): void {
     requestAnimationFrame((n) => this.frame(n));
-    const dt = Math.min(0.05, Math.max(0, (t - this.lastFrame) / 1000));
-    this.lastFrame = performance.now();
-    if (t > this.slowUntil) this.slow += (1 - this.slow) * Math.min(1, dt * 9);
+    const dt = Math.min(0.1, Math.max(0, (t - this.lastFrame) / 1000));
+    this.lastFrame = t; // Frame time to frame time, or the match quietly runs slow.
+    if (t > this.slowUntil) this.slow += (1 - this.slow) * Math.min(1, dt * this.slowEase);
     const simDt = this.paused ? 0 : dt * this.tempo * this.slow;
     this.debt += simDt;
     while (this.debt >= STEP) {
@@ -145,11 +146,12 @@ class Game {
       this.controls.update(this.match.winding);
       if (this.scene === 'coach') this.coachMove();
     }
-    this.stage.render(this.match, dt, simDt, this.live);
+    this.stage.render(this.match, dt, simDt, this.live, this.debt);
   }
 
-  private slowmo(factor: number, ms: number): void {
+  private slowmo(factor: number, ms: number, ease = 9): void {
     this.slow = factor;
+    this.slowEase = ease;
     this.slowUntil = performance.now() + ms;
   }
 
@@ -411,7 +413,7 @@ class Game {
 
   private onHit(e: Hit): void {
     const clean = { perfect: 1, great: 0.85, good: 0.65, early: 0.35, late: 0.35 }[e.grade ?? 'great'];
-    sound.hit(Math.min(1, e.speed / 32), clean, e.side === 0);
+    sound.hit(Math.min(1, e.speed / 42), clean, e.side === 0);
     if (e.side === 1 || !e.grade) return;
     const word = { perfect: 'Perfect', great: 'Great', good: 'Good', early: 'Early', late: 'Late' }[e.grade];
     const speed = e.serve || e.heat ? `${mph(e.speed)} mph` : '';
@@ -420,12 +422,12 @@ class Game {
       buzz('heavy');
       this.stage.bump(1);
       this.stage.venue.excite(0.5);
-      this.slowmo(0.12, 150);
+      this.slowmo(0.04, 85, 60);
       this.hud.flashGrade('Heat', 'hot', speed, this.overhead());
     } else if (e.grade === 'perfect') {
       buzz('heavy');
       this.stage.bump(0.3);
-      this.slowmo(0.3, 55);
+      this.slowmo(0.04, 32, 60); // A beat of impact, then straight back to full speed.
       this.hud.flashGrade(word, 'ball', speed, this.overhead());
     } else {
       buzz(e.grade === 'great' ? 'medium' : 'light');

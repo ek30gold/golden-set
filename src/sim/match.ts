@@ -11,7 +11,7 @@ import {
   type Side,
   type Surface,
 } from './court';
-import { G, nextEvent, posAt, predict, solveShot, velAt, type BallEvent, type Leg, type Vec3 } from './ballistics';
+import { G, fly, nextEvent, posAt, predict, rest, solveShot, velAt, type BallEvent, type Leg, type Vec3 } from './ballistics';
 import { Rng } from './rng';
 import { Score, type MatchFormat, type PointResult } from './score';
 
@@ -225,7 +225,7 @@ export class Match {
       swing: null,
     });
     this.bodies = [body(0), body(1)];
-    this.leg = { t0: 0, p: [0, 1, 0], v: [0, 0, 0], a: [0, 0, 0], top: 0 };
+    this.leg = rest(0, [0, 1, 0]);
     this.setUpPoint();
     for (const b of this.bodies) {
       b.x = b.tx;
@@ -239,13 +239,19 @@ export class Match {
   }
 
   get ball(): Vec3 {
+    return this.ballAt(0);
+  }
+
+  /** The ball a fraction of a step from now, so it can be drawn between steps. */
+  ballAt(ahead: number): Vec3 {
     if (this.phase === 'ready') {
       // Held in the server's free hand.
       const s = this.server;
       const b = this.bodies[s];
       return [b.x - sgn(s) * this.handSign(s) * 0.28, 1.02, b.z - sgn(s) * 0.38];
     }
-    return posAt(this.leg, this.now);
+    const t = this.now + ahead;
+    return posAt(this.pending && this.pending.t < t ? this.pending.next : this.leg, t);
   }
 
   get ballVelocity(): Vec3 {
@@ -511,7 +517,7 @@ export class Match {
   private topSpeed(s: Side): number {
     if (this.opts.mode !== 'match' && s === 1) return 11;
     const { speed } = this.opts.players[s].stats;
-    return this.opts.human[s] ? 4.7 + speed * 2.3 : 3.2 + speed * 2.6;
+    return this.opts.human[s] ? 5.3 + speed * 2.3 : 3.2 + speed * 2.6;
   }
 
   /** Turn the joystick into footwork. */
@@ -712,7 +718,7 @@ export class Match {
     ];
     // A noisy target must still be over the net.
     if (target[1] * sgn(s) > -1.2) target[1] = -1.2 * sgn(s);
-    const leg = solveShot(this.now, {
+    const { v, top, side } = solveShot(this.now, {
       from,
       target,
       speed: shot.speed * (1 - opt.stretch * 0.25),
@@ -721,7 +727,8 @@ export class Match {
       clearance: shot.clearance,
     });
     // Mis-hits dump into the net as well as spraying wide.
-    leg.v[1] -= Math.abs(this.rng.gauss(wild * wild * 0.85 * scale));
+    v[1] -= Math.abs(this.rng.gauss(wild * wild * 0.85 * scale));
+    const leg = fly(this.now, from, v, top, side);
 
     this.setLeg(leg);
     this.phase = 'rally';
@@ -841,12 +848,12 @@ export class Match {
     const volley = plan.kind.endsWith('Volley');
     if (q.shot === 'slice' && !smash) {
       // Floats through, then skids and stays low.
-      const speed = (15.5 + force * 2.5 + st.power * 1.5) * (0.8 + 0.2 * quality);
+      const speed = (16.5 + force * 2.5 + st.power * 2) * (0.8 + 0.2 * quality);
       this.strike(0, { ...base, speed, top: -0.65, clearance: 0.22 }, kind, { ...opt, sigma: 0.75 });
       return;
     }
     const flat = q.shot === 'flat';
-    let speed = (flat ? 21.5 + force * 5 : 18.5 + force * 3.6) + st.power * 4.5;
+    let speed = (flat ? 25 + force * 6 : 21.5 + force * 4) + st.power * 5;
     speed *= 0.76 + 0.24 * quality;
     if (smash) speed += 7;
     else if (volley) speed *= 0.88;
@@ -874,7 +881,7 @@ export class Match {
     const me = this.bodies[s];
     const foe = this.bodies[other(s)];
     const stretch = this.stretch(s);
-    const pace = clamp((this.incomingSpeed - 19) / 17, 0, 1);
+    const pace = clamp((this.incomingSpeed - 25) / 20, 0, 1);
     // Balls at the ankles or above the shoulder are awkward for anyone.
     const height = plan.ball[1];
     const awkward = clamp((0.62 - height) * 1.1, 0, 0.35) + clamp((height - 1.55) * 0.5, 0, 0.25);
@@ -911,8 +918,8 @@ export class Match {
     const drive = !smash && !volley;
     const slice = drive && this.rng.chance(stretch * 0.55 + (height < 0.6 ? 0.2 : 0) + st.touch * 0.14);
     const flat = !slice && attack && this.rng.chance(0.25 + st.aggression * 0.5);
-    let speed = 17.6 + st.power * 5 + (flat ? 3 : 0) * comfort + this.rng.gauss(0.6);
-    if (slice) speed = 15.5 + st.power * 2;
+    let speed = 20 + st.power * 6 + (flat ? 4 : 0) * comfort + this.rng.gauss(0.6);
+    if (slice) speed = 16 + st.power * 2.5;
     if (smash) speed += 6;
     if (volley) speed *= 0.88;
     this.approach[s] =
@@ -941,7 +948,7 @@ export class Match {
       s,
       {
         target: [x, -sgn(s) * this.rng.range(7.2, 8.4 + k * 1.6)],
-        speed: 16.5 + k * 8,
+        speed: 18 + k * 8,
         top: 0.75,
         side: 0,
         clearance: 0.75 - k * 0.3,
@@ -967,13 +974,7 @@ export class Match {
   private toss(s: Side): void {
     const b = this.bodies[s];
     const vy = Math.sqrt(2 * G * 1.5);
-    this.leg = {
-      t0: this.now,
-      p: [b.x - this.fhSign(s) * 0.05, 1.65, b.z - sgn(s) * 0.45],
-      v: [this.fhSign(s) * 0.18, vy, 0],
-      a: [0, -G, 0],
-      top: 0,
-    };
+    this.leg = fly(this.now, [b.x - this.fhSign(s) * 0.05, 1.65, b.z - sgn(s) * 0.45], [this.fhSign(s) * 0.18, vy, 0]);
     this.pending = null;
     this.queued = null;
     this.phase = 'toss';
@@ -995,7 +996,7 @@ export class Match {
     const flat = q.shot === 'flat';
     const slice = q.shot === 'slice' || q.shot === 'drop';
     // Flat is fastest and riskiest; slice bends away; topspin kicks up and is the safe one.
-    let speed = (27 + st.serve * 8) * (flat ? 1.12 : slice ? 0.9 : 0.86) * (0.74 + 0.26 * quality);
+    let speed = (31 + st.serve * 9) * (flat ? 1.12 : slice ? 0.9 : 0.86) * (0.74 + 0.26 * quality);
     if (heat) speed *= 1.12;
     this.strike(
       0,
@@ -1018,7 +1019,7 @@ export class Match {
     const quality = clamp(0.5 + st.control * 0.4 + this.rng.gauss(0.13), 0.2, 1);
     const wide = this.rng.chance(st.aggression);
     const lateral = wide ? this.rng.pick([0.7, 3.4]) : this.rng.range(1.2, 2.9);
-    const speed = (20 + st.serve * 16 + this.rng.gauss(0.8)) * (second ? 0.8 : 1);
+    const speed = (23 + st.serve * 17 + this.rng.gauss(0.8)) * (second ? 0.8 : 1);
     this.approach[s] = !second && this.rng.chance(st.net * 0.45);
     this.strike(
       s,
@@ -1038,7 +1039,7 @@ export class Match {
   private feed(): void {
     const b = this.bodies[1];
     this.phase = 'rally';
-    this.leg = { t0: this.now, p: [b.x - 0.6, 0.95, b.z + 0.45], v: [0, 0, 0], a: [0, 0, 0], top: 0 };
+    this.leg = rest(this.now, [b.x - 0.6, 0.95, b.z + 0.45]);
     this.partnerStrike(1, 'fh');
     if (this.opts.mode === 'rally' && !this.target) this.newTarget();
   }
