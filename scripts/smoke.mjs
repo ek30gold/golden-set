@@ -116,7 +116,15 @@ const scenarios = {
         return { shot: 'topspin', aim: 0 };
       };
     });
-    await page.getByRole('heading', { name: 'You are ready' }).waitFor({ timeout: 90000 });
+    // Played in real time, and shared build machines are about half as fast as a laptop.
+    const started = Date.now();
+    for (let step = 1; step <= 5; step++) {
+      await page.waitForFunction((n) => window.game.coach.step >= n || document.querySelector('#screen')?.innerText.includes('You are ready'), step, { timeout: 60000 }).catch(() => {
+        throw new Error(`the lesson got stuck on step ${step} of 5`);
+      });
+      if (process.env.STEPS) console.log(`     lesson step ${step} done at ${((Date.now() - started) / 1000).toFixed(0)}s`);
+    }
+    await page.getByRole('heading', { name: 'You are ready' }).waitFor({ timeout: 10000 });
     assert(await page.evaluate(() => JSON.parse(localStorage.getItem('golden-set.profile')).coached), 'lesson completion was not saved');
     return problems;
   },
