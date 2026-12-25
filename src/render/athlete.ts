@@ -137,7 +137,7 @@ function solveJoint(root: THREE.Vector3, end: THREE.Vector3, a: number, b: numbe
   return root.clone().addScaledVector(d, x).addScaledVector(p, h);
 }
 
-export type Mood = 'play' | 'won' | 'lost' | 'champion';
+export type Mood = 'play' | 'pose' | 'won' | 'lost' | 'champion';
 
 export interface AthleteFrame {
   body: PlayerBody;
@@ -186,9 +186,11 @@ export class Athlete {
     look: Look,
     private readonly facing: 1 | -1,
     leftHanded = false,
-    racketColor = look.accent,
+    /** Extra size for the distant player, who is small on a phone. */
+    boost = 1,
   ) {
-    this.scale = 1.16 * look.height;
+    this.scale = 1.18 * look.height * boost;
+    const racketColor = look.accent;
     const skin = std(look.skin, 0.65);
     const shirt = std(look.shirt);
     const shorts = std(look.shorts);
@@ -485,6 +487,14 @@ export class Athlete {
     }
 
     let headPitch = 0;
+    if (f.mood === 'pose') {
+      // Portrait stance: racket out to the side so it never hides the face.
+      hand.set(0.4, 1.0, -0.14);
+      dir.set(0.5, 0.84, -0.1).normalize();
+      offhand = V(-0.3, 0.97, 0.0);
+      yaw = 0.12;
+      lean = 0;
+    }
     if (f.mood === 'won' || f.mood === 'champion') {
       const p = Math.sin(f.moodAge * (f.mood === 'champion' ? 7 : 11)) * Math.max(0, 1 - f.moodAge * (f.mood === 'champion' ? 0 : 0.6));
       if (f.mood === 'champion') {

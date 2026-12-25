@@ -139,6 +139,8 @@ export const SWING_LEAD = 0.16;
 /** Flicks earlier than this are ignored, so a stray swipe never wastes the shot. */
 export const EARLIEST = 0.72;
 const WINDOWS = { perfect: 0.055, great: 0.115, good: 0.2 };
+/** Exported so the timing ring can glow at exactly the right moment. */
+export const WINDOW_PERFECT = WINDOWS.perfect;
 const REACH = 1.3;
 const SERVE_CONTACT = 0.84;
 const BASELINE_HOME = HALF_LENGTH + 0.75;
@@ -165,6 +167,8 @@ export class Match {
   /** Shots struck in the current point. */
   rally = 0;
   longestRally = 0;
+  /** Every ball the human has put back in play. */
+  shots = 0;
   secondServe = false;
   /** 0..1; when full the next perfect strike is a heat shot. */
   heat = 0;
@@ -639,7 +643,10 @@ export class Match {
     const b = this.bodies[s];
     b.plan = null;
     b.swing = { t: this.now, kind, pos: from, power: clamp(shot.speed / 28, 0.3, 1) };
-    if (s === 0) this.swipe = null;
+    if (s === 0) {
+      this.swipe = null;
+      this.shots++;
+    }
     this.events.push({
       type: 'hit',
       side: s,
