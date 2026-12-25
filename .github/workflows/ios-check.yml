@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: ios-check-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false # A full check is slow; let it finish.
 
 jobs:
   simulator:
