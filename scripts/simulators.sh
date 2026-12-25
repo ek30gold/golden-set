@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs a simulator build on one iPhone and one iPad, checks that it stays
-# running, and saves screenshots to shots/. Every step has a time limit, because
+# running and keeps drawing, and saves screenshots to shots/. Every step has a time limit, because
 # simctl can wait forever on a busy machine.
 set -uo pipefail
 app="$1"
@@ -23,13 +23,18 @@ check() {
   say "$kind: launching"
   pid=$(limit 120 xcrun simctl launch "$device" "$id" | awk '{print $NF}')
   [ -n "$pid" ] || { say "$kind: did not launch"; return 1; }
+  sleep 40
   for shot in 1 2; do
-    sleep 20
-    limit 60 xcrun simctl io "$device" screenshot "shots/$kind-$shot.png" || say "$kind: screenshot $shot failed"
+    limit 60 xcrun simctl io "$device" screenshot "shots/$kind-$shot.png" 2>/dev/null || { say "$kind: screenshot failed"; return 1; }
+    say "$kind: screenshot $shot is $(wc -c <"shots/$kind-$shot.png" | tr -d ' ') bytes"
+    sleep 5
   done
   # Simulator apps are ordinary processes on the Mac.
   kill -0 "$pid" 2>/dev/null || { say "$kind: the app quit"; return 1; }
-  say "$kind: still running after 40 seconds"
+  say "$kind: still running"
+  # The status bar is hidden, so any difference was drawn by the game.
+  if cmp -s "shots/$kind-1.png" "shots/$kind-2.png"; then say "$kind: the picture is frozen"; return 1; fi
+  say "$kind: the picture is moving"
   limit 60 xcrun simctl shutdown "$device"
   return 0
 }
