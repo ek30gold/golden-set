@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { HALF_LENGTH, HALF_WIDTH } from '../sim/court';
 import type { Match, Hit } from '../sim/match';
 import { WINDOW_PERFECT } from '../sim/match';
 import type { VenueTheme } from './venue';
@@ -10,6 +11,8 @@ const PARTICLES = 260;
 const ACCENT = new THREE.Color('#d9ff43');
 const WHITE = new THREE.Color('#ffffff');
 const HEAT = new THREE.Color('#ff7a2f');
+/** Reads on clay, grass and blue courts alike. */
+const RISK = new THREE.Color('#ff5ce1');
 
 interface Particle {
   p: THREE.Vector3;
@@ -43,6 +46,7 @@ export class Effects {
   goal: { x: number; z: number } | null = null;
   private spot: THREE.Mesh;
   private aim: THREE.Mesh;
+  private aimEdge: THREE.MeshBasicMaterial;
   private landing: THREE.Mesh;
   private landingAge = 9;
   private flash: THREE.Sprite;
@@ -115,7 +119,12 @@ export class Effects {
       return m;
     };
     this.spot = mark(0.8);
-    this.aim = mark(0.62);
+    this.aim = mark(0.6);
+    const edge = new THREE.Mesh(new THREE.RingGeometry(0.5, 1.12, 40), new THREE.MeshBasicMaterial({ color: '#10131f', transparent: true, opacity: 0, depthWrite: false }));
+    edge.position.z = -0.002;
+    edge.renderOrder = -1;
+    this.aim.add(edge);
+    this.aimEdge = edge.material;
     this.flash = new THREE.Sprite(
       new THREE.SpriteMaterial({ map: glowTexture(), transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }),
     );
@@ -284,14 +293,19 @@ export class Effects {
     }
     const aim = match.aim;
     const mat = this.aim.material as THREE.MeshBasicMaterial;
-    mat.color.copy(ACCENT);
-    mat.opacity += ((show && aim ? 0.8 : 0) - mat.opacity) * Math.min(1, dt * 16);
+    // The circle is where a clean strike tends to land. Pink: part of it is out.
+    const spread = match.aimSpread;
+    const serving = match.phase === 'toss';
+    const risky = !!aim && !serving && (Math.abs(aim[0]) + spread > HALF_WIDTH + 0.05 || Math.abs(aim[1]) + spread * 1.9 > HALF_LENGTH);
+    mat.color.copy(risky ? RISK : ACCENT);
+    mat.opacity += ((show && aim ? 0.95 : 0) - mat.opacity) * Math.min(1, dt * 16);
+    this.aimEdge.opacity = mat.opacity * 0.5;
     if (aim) {
       const k = mat.opacity < 0.1 ? 1 : 1 - Math.exp(-dt * 18);
       this.aim.position.x += (aim[0] - this.aim.position.x) * k;
       this.aim.position.z += (aim[1] - this.aim.position.z) * k;
     }
-    this.aim.scale.setScalar(0.4);
+    this.aim.scale.setScalar(Math.max(0.32, spread));
   }
 
   /** The ring closes on the ball; let go as the two circles meet. */

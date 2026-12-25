@@ -73,6 +73,9 @@ describe('ballistics', () => {
     const slice = nextEvent(solveShot(0, { ...base, top: -0.65 }), SURFACES.hard)!;
     expect(top.impact).toBeGreaterThan(slice.impact * 1.3);
     expect(top.next.v[1]).toBeGreaterThan(slice.next.v[1] * 1.5);
+    const flat = nextEvent(solveShot(0, { ...base, speed: 27, top: 0.25 }), SURFACES.hard)!;
+    const hop = (l: Leg) => peak(l, nextEvent(l, SURFACES.hard)!.t);
+    expect(hop(slice.next)).toBeLessThan(hop(flat.next));
   });
 
   it('stops a ball that is too low at the net', () => {
@@ -278,6 +281,60 @@ describe('match', () => {
     };
     expect(idle(true)).toBeGreaterThan(-2.5);
     expect(idle(false)).toBeLessThan(-3.5);
+  });
+
+  it('only serves from behind the baseline, wherever the last point ended', () => {
+    for (const side of [0, 1] as const) {
+      for (const tap of [false, true]) {
+        const m = new Match(options({ firstServer: side, seed: 3 }));
+        // Stranded at the net, with the stick pushed forward and then let go.
+        m.bodies[side].z = side === 0 ? 2 : -2;
+        m.setStick(0, -1);
+        let pressed = false;
+        while (m.phase === 'ready' && m.now < 8) {
+          if (m.now > 0.4) m.setStick(0, 0);
+          if (side === 0 && m.now > 0.5 && !pressed) {
+            m.press('flat');
+            if (tap) m.release();
+            pressed = true;
+          }
+          m.step(1 / 120);
+        }
+        expect(m.phase).toBe('toss');
+        expect(Math.abs(m.bodies[side].z)).toBeGreaterThan(HALF_LENGTH);
+        if (side === 0) expect(!!m.winding).toBe(!tap);
+      }
+    }
+  });
+
+  it('makes corners and bad timing risky, and the middle safe', () => {
+    const outs = (stick: [number, number], when: number) => {
+      let missed = 0;
+      for (let seed = 1; seed <= 120; seed++) {
+        const { target } = strike(hold('topspin', stick, when), { seed, forgiveness: 1.3 }).hit!;
+        if (!inCourt(target[0], target[1], 1)) missed++;
+      }
+      return missed / 120;
+    };
+    expect(outs([0, 0], 0)).toBeLessThan(0.03);
+    expect(outs([1, 0], 0)).toBeGreaterThan(0.05);
+    expect(outs([1, 0], 0)).toBeLessThan(0.3);
+    expect(outs([1, 0], 0.13)).toBeGreaterThan(outs([1, 0], 0) + 0.1);
+  });
+
+  it('drags an early forehand across the body and leaks a late one wide', () => {
+    // Positive is toward the racket side of whichever stroke it was.
+    const drift = (when: number) => {
+      let x = 0;
+      for (let seed = 1; seed <= 60; seed++) {
+        const clean = strike(hold('topspin', [0, 0]), { seed }).hit!;
+        const off = strike(hold('topspin', [0, 0], when), { seed }).hit!;
+        x += ((off.target[0] - clean.target[0]) * (clean.kind.startsWith('fh') ? 1 : -1)) / 60;
+      }
+      return x;
+    };
+    expect(drift(-0.18)).toBeLessThan(-0.3);
+    expect(drift(0.13)).toBeGreaterThan(0.2);
   });
 
   it('serves by hold-and-release or by tap, then tap', () => {

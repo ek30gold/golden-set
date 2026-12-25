@@ -22,7 +22,7 @@ const PARTNER: Opponent = { ...TOUR[0]!.opponents[1]!, name: 'Coach' };
 const COACH = [
   { title: 'Run', body: 'Drag the stick to move. Reach each marker.', goal: 2 },
   { title: 'Hold, then let go', body: 'Press the big button as the ball comes. Let go when the ring meets the ball.', goal: 3 },
-  { title: 'Aim with the stick', body: 'While you hold a shot, the stick aims it. Hit one left and one right.', goal: 2 },
+  { title: 'Aim with the stick', body: 'While you hold a shot, the stick aims it. Pink means close to the line: riskier. Hit one left and one right.', goal: 2 },
   { title: 'Change the shot', body: 'Press the other buttons, or swipe toward them from the middle. Hit three different ones.', goal: 3 },
   { title: 'Your serve', body: 'Press to toss. Let go as the ring closes. The stick picks the corner.', goal: 1 },
 ] as const;

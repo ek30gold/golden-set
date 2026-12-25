@@ -161,7 +161,8 @@ function crossing(l: Leg, axis: 0 | 1 | 2, target: number, sign = 0): number {
  */
 function rebound(t: number, p: Vec3, v: Vec3, l: Leg, surface: Surface): Leg {
   const h = Math.hypot(v[0], v[2]);
-  const vy = -v[1] * surface.bounce;
+  // Backspin takes the life out of the bounce; topspin adds a little kick.
+  const vy = -v[1] * surface.bounce * (1 + (l.top > 0 ? 0.03 : 0.18) * l.top);
   const slip = h - l.top * SPIN;
   const grip = (Math.abs(slip) * INERTIA) / (1 + INERTIA);
   const slow = Math.sign(slip) * Math.min(grip, surface.friction * (vy - v[1]));

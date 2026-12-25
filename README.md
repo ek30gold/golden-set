@@ -10,7 +10,8 @@ Left thumb on the stick, right thumb on the shots.
 |---|---|
 | Drag anywhere on the left | Run |
 | Hold a shot button | Wind up. Your feet set and the stick now aims |
-| Let go as the ring closes on the ball | Hit. Better timing gives a faster, more accurate shot |
+| Let go as the ring closes on the ball | Hit. Better timing gives a faster, more accurate shot. Early drags the ball across your body, late leaks it wide |
+| Watch the circle where you aim | It shows where a clean hit lands. Pink means part of it is out |
 | Hold for longer | Hit harder |
 | Swipe from the middle toward a button | Play that shot without looking down |
 | Press, then let go as the ring closes | Toss and serve. The stick picks the corner |

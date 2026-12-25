@@ -218,5 +218,5 @@ export const BASE_STATS: Stats = {
 
 /** Timing windows tighten as the tour goes on. */
 export function tourForgiveness(stop: number, round: number): number {
-  return 1.45 - (stop * 3 + round) * 0.04;
+  return 1.7 - (stop * 3 + round) * 0.055;
 }
