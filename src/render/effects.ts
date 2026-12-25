@@ -38,6 +38,10 @@ export class Effects {
   private marks: THREE.Mesh[] = [];
   private markAt = 0;
   private target: THREE.Group;
+  /** Where the lesson wants the player to stand. */
+  goal: { x: number; z: number } | null = null;
+  private spot: THREE.Mesh;
+  private aim: THREE.Mesh;
   private landing: THREE.Mesh;
   private landingAge = 9;
   private flash: THREE.Sprite;
@@ -103,10 +107,18 @@ export class Effects {
     );
     this.landing.rotation.x = -Math.PI / 2;
     this.landing.position.y = 0.016;
+    const mark = (inner: number) => {
+      const m = new THREE.Mesh(new THREE.RingGeometry(inner, 1, 40), new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0, depthWrite: false }));
+      m.rotation.x = -Math.PI / 2;
+      m.position.y = 0.018;
+      return m;
+    };
+    this.spot = mark(0.8);
+    this.aim = mark(0.62);
     this.flash = new THREE.Sprite(
       new THREE.SpriteMaterial({ map: glowTexture(), transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, fog: false }),
     );
-    this.group.add(this.trail, this.ring, this.ringGoal, this.mesh, this.target, this.landing, this.flash);
+    this.group.add(this.trail, this.ring, this.ringGoal, this.mesh, this.target, this.landing, this.spot, this.aim, this.flash);
   }
 
   reset(theme: VenueTheme): void {
@@ -213,6 +225,7 @@ export class Effects {
       this.target.scale.setScalar(match.target.r * pulse);
     }
 
+    this.updateMarkers(match, dt, showCue);
     this.landingAge += dt;
     const la = this.landingAge / 0.9;
     (this.landing.material as THREE.MeshBasicMaterial).opacity = la < 1 && visible ? 0.75 * (1 - la) : 0;
@@ -253,11 +266,37 @@ export class Effects {
     pos.needsUpdate = col.needsUpdate = true;
   }
 
-  /** The ring closes on the ball; flick as the two circles meet. */
+  /** Where to stand for the incoming ball, and where the shot being held will go. */
+  private updateMarkers(match: Match, dt: number, show: boolean): void {
+    const me = match.bodies[0];
+    const plan = match.cue?.plan;
+    const stand = this.goal ?? (plan ? { x: plan.standX, z: plan.standZ } : null);
+    const spot = this.spot.material as THREE.MeshBasicMaterial;
+    const away = stand ? Math.hypot(stand.x - me.x, stand.z - me.z) : 0;
+    const spotOn = show && stand ? (this.goal ? 0.9 : Math.min(0.55, Math.max(0, away - 0.35) * 0.6)) : 0;
+    spot.opacity += (spotOn - spot.opacity) * Math.min(1, dt * 14);
+    if (stand) {
+      this.spot.position.x = stand.x;
+      this.spot.position.z = stand.z;
+      this.spot.scale.setScalar(this.goal ? 0.6 + Math.sin(this.clock * 5) * 0.06 : 0.42);
+    }
+    const aim = match.aim;
+    const mat = this.aim.material as THREE.MeshBasicMaterial;
+    mat.color.copy(ACCENT);
+    mat.opacity += ((show && aim ? 0.8 : 0) - mat.opacity) * Math.min(1, dt * 16);
+    if (aim) {
+      const k = mat.opacity < 0.1 ? 1 : 1 - Math.exp(-dt * 18);
+      this.aim.position.x += (aim[0] - this.aim.position.x) * k;
+      this.aim.position.z += (aim[1] - this.aim.position.z) * k;
+    }
+    this.aim.scale.setScalar(0.4);
+  }
+
+  /** The ring closes on the ball; let go as the two circles meet. */
   private updateRing(match: Match, ball: THREE.Vector3, cam: THREE.Camera, show: boolean): void {
     const cue = match.cue;
     const lead = cue ? cue.ideal - match.now : 0;
-    const on = show && !!cue && !cue.swung && lead < 0.85 && lead > -0.16;
+    const on = show && !!cue && !cue.swung && lead < 0.75 && lead > -0.16;
     this.ring.visible = this.ringGoal.visible = on;
     if (!on) return;
     const goal = 0.36;
@@ -265,14 +304,14 @@ export class Effects {
     this.ringGoal.position.copy(ball);
     this.ring.quaternion.copy(cam.quaternion);
     this.ringGoal.quaternion.copy(cam.quaternion);
-    const k = Math.max(0, lead) / 0.85;
+    const k = Math.max(0, lead) / 0.75;
     this.ring.scale.setScalar(goal + k * 1.9);
     this.ringGoal.scale.setScalar(goal);
     const now = Math.abs(lead) < WINDOW_PERFECT * match.opts.forgiveness;
     const hot = match.heat >= 1 ? HEAT : ACCENT;
     this.ringMat.color.copy(now ? hot : WHITE);
     this.goalMat.color.copy(now ? hot : WHITE);
-    this.ringMat.opacity = lead < 0 && !now ? 0.25 : Math.min(1, (0.85 - lead) * 5) * 0.95;
+    this.ringMat.opacity = lead < 0 && !now ? 0.25 : Math.min(1, (0.75 - lead) * 5) * 0.95;
     this.goalMat.opacity = now ? 1 : 0.55;
   }
 }

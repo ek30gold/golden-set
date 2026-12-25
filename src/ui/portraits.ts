@@ -22,7 +22,7 @@ export function renderPortraits(looks: Map<string, Look>): Map<string, string> {
     cam.position.set(0.5, y + 0.06, 2.1);
     cam.lookAt(0, y - 0.04, 0);
     a.update({
-      body: { x: 0, z: 0, vx: 0, vz: 0, tx: 0, tz: 0, holdUntil: 0, plan: null, swing: null },
+      body: { x: 0, z: 0, vx: 0, vz: 0, tx: 0, tz: 0, holdUntil: 0, pace: 1, plan: null, swing: null },
       now: 0,
       dt: 1,
       ball: new THREE.Vector3(0.7, y, 4),

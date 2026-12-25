@@ -23,7 +23,7 @@ export interface Profile {
   leftHanded: boolean;
   bestRally: number;
   coached: boolean;
-  settings: { sound: boolean; music: boolean; haptics: boolean; autoRun: boolean; assist: Assist };
+  settings: { sound: boolean; music: boolean; haptics: boolean; runForMe: boolean; swapSides: boolean; assist: Assist };
   quick: { opponent: number; venue: number; format: number };
 }
 
@@ -53,7 +53,7 @@ const fresh = (): Profile => ({
   leftHanded: false,
   bestRally: 0,
   coached: false,
-  settings: { sound: true, music: true, haptics: true, autoRun: true, assist: 'standard' },
+  settings: { sound: true, music: true, haptics: true, runForMe: false, swapSides: false, assist: 'standard' },
   quick: { opponent: 0, venue: 0, format: 1 },
 });
 
@@ -81,7 +81,7 @@ export function merge(raw: unknown): Profile {
   p.leftHanded = bool(r.leftHanded, p.leftHanded);
   p.bestRally = int(r.bestRally, 1e9, 0);
   p.coached = bool(r.coached, false);
-  for (const key of ['sound', 'music', 'haptics', 'autoRun'] as const) p.settings[key] = bool(r.settings?.[key], p.settings[key]);
+  for (const key of ['sound', 'music', 'haptics', 'runForMe', 'swapSides'] as const) p.settings[key] = bool(r.settings?.[key], p.settings[key]);
   if (['relaxed', 'standard', 'pro'].includes(r.settings?.assist)) p.settings.assist = r.settings.assist;
   p.quick.opponent = int(r.quick?.opponent, 11, 0);
   p.quick.venue = int(r.quick?.venue, 3, 0);
@@ -140,4 +140,6 @@ export function unlocked(id: string): boolean {
 /** The next match on the tour, or null once everyone has been beaten. */
 export const nextOpponent = () => ORDER.find((id) => !profile.stars[id]) ?? null;
 
+/** How much the feet help once you are near the ball. */
+export const footworkHelp = () => ({ relaxed: 1, standard: 0.6, pro: 0.15 })[profile.settings.assist];
 export const assistFactor = () => ({ relaxed: 1.3, standard: 1, pro: 0.75 })[profile.settings.assist];

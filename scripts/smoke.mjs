@@ -25,41 +25,78 @@ async function open(viewport, storage) {
   return { page, context, problems };
 }
 
-/** Watches the ring like a person would and flicks a finger across the canvas. */
-const finger = () => {
-  const canvas = document.querySelector('#court');
-  const fire = (type, x, y) =>
-    (type === 'pointerdown' ? canvas : window).dispatchEvent(new PointerEvent(type, { pointerId: 7, clientX: x, clientY: y, bubbles: true, pointerType: 'touch' }));
-  window.plan = () => ({ dx: 0, dy: -150 });
-  let busy = false;
-  let key = '';
+/**
+ * Two thumbs: one drags the stick toward the ball, the other holds a shot and
+ * lets go as the ring closes. Everything goes through real pointer events.
+ */
+const thumbs = () => {
+  const fire = (type, id, x, y) =>
+    (type === 'pointerdown' ? document.elementFromPoint(x, y) : window).dispatchEvent(new PointerEvent(type, { pointerId: id, clientX: x, clientY: y, bubbles: true, pointerType: 'touch' }));
+  const centre = (sel) => {
+    const r = document.querySelector(sel).getBoundingClientRect();
+    return [r.left + r.width / 2, r.top + r.height / 2];
+  };
+  window.plan = () => ({ shot: 'topspin', aim: 0 });
+  window.goal = () => null;
+  let stick = null;
+  let shot = null;
+  const push = (dx, dz) => {
+    const on = Math.hypot(dx, dz) > 0.05;
+    if (on && !stick) {
+      stick = centre('.stick');
+      fire('pointerdown', 1, ...stick);
+    }
+    if (stick) fire('pointermove', 1, stick[0] + dx * 60, stick[1] + dz * 60);
+    if (!on && stick) {
+      fire('pointerup', 1, ...stick);
+      stick = null;
+    }
+  };
   setInterval(() => {
     const g = window.game;
     const m = g.match;
-    if (busy || !g.inPlay || g.paused) return;
-    const x = innerWidth / 2;
-    const y = innerHeight * 0.75;
-    if (m.phase === 'ready' && m.server === 0) {
-      fire('pointerdown', x, y); // toss
-      fire('pointerup', x, y);
+    if (!g.inPlay || g.paused) return void (stick = shot = null);
+    const me = m.bodies[0];
+    const go = (x, z) => {
+      const d = Math.hypot(x - me.x, z - me.z);
+      push(d > 0.4 ? (x - me.x) / d : 0, d > 0.4 ? (z - me.z) / d : 0);
+      return d;
+    };
+    const goal = window.goal();
+    if (goal) return void go(goal.x, goal.z);
+    if (shot && !m.winding && m.phase === 'ready') {
+      fire('pointerup', 2, ...shot); // The point ended with the button still down.
+      shot = null;
+    }
+    if (m.phase === 'ready' && m.server === 0 && !shot) {
+      push(0, 0);
+      shot = centre('.shot.topspin');
+      fire('pointerdown', 2, ...shot);
       return;
     }
     const cue = m.cue;
-    const id = m.phase + m.rally + m.score.points + m.score.games + m.secondServe;
-    if (!cue || cue.swung || id === key || m.now < cue.ideal - 0.02) return;
-    key = id;
-    busy = true;
-    const { dx, dy } = window.plan(m);
-    fire('pointerdown', x, y);
-    let i = 0;
-    const t = setInterval(() => {
-      i++;
-      fire('pointermove', x + (dx * i) / 5, y + (dy * i) / 5);
-      if (i < 5) return;
-      clearInterval(t);
-      fire('pointerup', x + dx, y + dy);
-      busy = false;
-    }, 16);
+    const plan = window.plan(m);
+    if (!plan) return void push(0, 0);
+    if (!cue) {
+      if (m.phase === 'dead' && shot) {
+        fire('pointerup', 2, ...shot);
+        shot = null;
+      }
+      return void push(0, 0);
+    }
+    if (shot) {
+      push(plan.aim, 0);
+      if (m.now >= cue.ideal - 0.02) {
+        fire('pointerup', 2, ...shot);
+        shot = null;
+      }
+    } else if (!cue.swung && cue.plan && (go(cue.plan.standX, cue.plan.standZ) < 0.6 || cue.ideal - m.now < 0.35)) {
+      // Swipe from the middle for some shots, press the button for the rest.
+      const swipe = plan.swipe;
+      shot = centre(`.shot.${swipe ? 'topspin' : plan.shot}`);
+      fire('pointerdown', 2, ...shot);
+      if (swipe) fire('pointermove', 2, shot[0] + swipe[0] * 40, shot[1] + swipe[1] * 40);
+    }
   }, 4);
 };
 
@@ -67,12 +104,16 @@ const scenarios = {
   async lesson() {
     const { page, problems } = await open({ width: 393, height: 852 });
     await page.getByRole('button', { name: /Lesson/ }).tap();
-    await page.evaluate(finger);
+    await page.evaluate(thumbs);
     await page.evaluate(() => {
       let n = 0;
+      const wanted = [{ shot: 'lob', swipe: [0, -1] }, { shot: 'slice' }, { shot: 'drop', swipe: [0, 1] }, { shot: 'flat' }];
+      window.goal = () => window.game.coach.step === 0 && window.game.stage.effects.goal;
       window.plan = () => {
-        const step = window.game.coach.step;
-        return step === 1 ? { dx: n++ % 2 ? 90 : -90, dy: -140 } : step === 2 ? { dx: 0, dy: 130 } : { dx: 0, dy: -150 };
+        const { step, shots } = window.game.coach;
+        if (step === 2) return { shot: 'topspin', aim: Math.floor(n++ / 400) % 2 ? 1 : -1 };
+        if (step === 3) return { ...wanted.find((w) => !shots.has(w.shot)), aim: 0 };
+        return { shot: 'topspin', aim: 0 };
       };
     });
     await page.getByRole('heading', { name: 'You are ready' }).waitFor({ timeout: 90000 });
@@ -85,9 +126,9 @@ const scenarios = {
     await page.getByRole('button', { name: /World Tour/ }).tap();
     await page.getByRole('button', { name: /Milo Park/ }).tap();
     await page.getByRole('button', { name: 'Play' }).tap();
-    await page.evaluate(finger);
+    await page.evaluate(thumbs);
     await page.evaluate(() => {
-      window.plan = (m) => ({ dx: m.bodies[1].x > 0 ? -70 : 70, dy: -150 });
+      window.plan = (m) => ({ shot: m.rally % 3 ? 'topspin' : 'flat', aim: m.bodies[1].x > 0 ? -0.8 : 0.8 });
       // Start near the end. Matches run in real time, and a few deuces would add minutes.
       window.game.match.score.games = [1, 0];
       window.game.match.score.points = [2, 0];
@@ -116,7 +157,7 @@ const scenarios = {
   async rally() {
     const { page, problems } = await open({ width: 820, height: 1180 });
     await page.getByRole('button', { name: /^Rally/ }).tap();
-    await page.evaluate(finger);
+    await page.evaluate(thumbs);
     await page.waitForFunction(() => window.game.rally.score >= 40, null, { timeout: 60000 });
     // Pausing freezes the match; resuming carries on.
     await page.getByRole('button', { name: 'Pause' }).tap();
@@ -124,15 +165,15 @@ const scenarios = {
     await page.waitForTimeout(400);
     assert((await page.evaluate(() => window.game.match.now)) === t0, 'the match kept running while paused');
     await page.getByRole('button', { name: 'Resume' }).tap();
-    // Now stop hitting: three misses end the run and store the best score.
-    await page.evaluate(() => (window.plan = () => ({ dx: 0, dy: 0 })));
+    // Now stand still: three misses end the run and store the best score.
+    await page.evaluate(() => (window.plan = () => null));
     await page.getByRole('button', { name: 'Go again' }).waitFor({ timeout: 60000 });
     assert(await page.evaluate(() => JSON.parse(localStorage.getItem('golden-set.profile')).bestRally >= 40), 'best rally was not saved');
     return problems;
   },
 
   async damagedSave() {
-    const bad = JSON.stringify({ stars: { milo: 99, nobody: 3 }, upgrades: 'x', kit: -4, settings: null, quick: { opponent: 400 } });
+    const bad = JSON.stringify({ stars: { milo: 99, nobody: 3 }, upgrades: 'x', kit: -4, settings: { runForMe: 'yes' }, quick: { opponent: 400 } });
     for (const seed of ['{not json', bad, 'null']) {
       const { page, context, problems } = await open({ width: 393, height: 852 }, seed);
       await page.getByRole('button', { name: /World Tour/ }).waitFor();

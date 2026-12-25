@@ -1,7 +1,7 @@
 {
   "name": "Golden Set",
   "short_name": "Golden Set",
-  "description": "Swipe-to-hit 3D tennis for phone and tablet.",
+  "description": "3D tennis for phone and tablet.",
   "start_url": "./",
   "scope": "./",
   "display": "fullscreen",

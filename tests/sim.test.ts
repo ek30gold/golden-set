@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { nextEvent, posAt, solveShot, predict } from '../src/sim/ballistics';
+import { G, nextEvent, posAt, solveShot, predict } from '../src/sim/ballistics';
 import { SURFACES, inCourt, inServiceBox, netHeight, serviceBoxSign, HALF_LENGTH, HALF_WIDTH } from '../src/sim/court';
 import { Score } from '../src/sim/score';
-import { Match, SWING_LEAD, EARLIEST, type MatchOptions } from '../src/sim/match';
+import { Match, SWING_LEAD, type MatchOptions, type ShotType } from '../src/sim/match';
 import { BASE_STATS, TOUR, FORMATS, tourFormat } from '../src/sim/roster';
-import { playWithBot } from './bot';
+import { playWithBot, SKILLS } from './bot';
 
 const options = (over: Partial<MatchOptions> = {}): MatchOptions => ({
   mode: 'match',
@@ -17,7 +17,8 @@ const options = (over: Partial<MatchOptions> = {}): MatchOptions => ({
   human: [true, false],
   firstServer: 0,
   forgiveness: 1.3,
-  autoRun: true,
+  autoRun: false,
+  footwork: 0.6,
   ...over,
 });
 
@@ -31,13 +32,34 @@ describe('ballistics', () => {
           expect(e.type).toBe('bounce');
           expect(e.pos[0]).toBeCloseTo(tx, 3);
           expect(e.pos[2]).toBeCloseTo(-9, 3);
-          const p = posAt(leg, -leg.p[2] / leg.v[2]);
+          let t = 0;
+          while (posAt(leg, t)[2] > 0) t += 1e-5;
+          const p = posAt(leg, t);
           expect(p[1]).toBeGreaterThan(netHeight(p[0]) + 0.29);
         }
   });
 
+  it('keeps rally shots low and quick under real gravity', () => {
+    expect(G).toBeCloseTo(9.81);
+    // A baseline topspin drive at ordinary rally pace.
+    const leg = solveShot(0, { from: [0, 1, 12.5], target: [2, -9], speed: 21, top: 0.9, side: 0, clearance: 0.45 });
+    const land = nextEvent(leg, SURFACES.hard)!;
+    expect(land.t).toBeLessThan(1.1);
+    let apex = 0;
+    for (let t = 0; t < land.t; t += 0.01) apex = Math.max(apex, posAt(leg, t)[1]);
+    expect(apex).toBeLessThan(2.9);
+  });
+
+  it('dips topspin, floats slice, and bounces them differently', () => {
+    const base = { from: [0, 1, 12.5] as [number, number, number], target: [0, -8] as [number, number], speed: 18, side: 0, clearance: 0.2 };
+    const top = nextEvent(solveShot(0, { ...base, top: 0.9 }), SURFACES.hard)!;
+    const slice = nextEvent(solveShot(0, { ...base, top: -0.65 }), SURFACES.hard)!;
+    expect(top.impact).toBeGreaterThan(slice.impact * 1.3);
+    expect(top.next.v[1]).toBeGreaterThan(slice.next.v[1] * 1.5);
+  });
+
   it('stops a ball that is too low at the net', () => {
-    const e = nextEvent({ t0: 0, p: [0, 0.6, 5], v: [0, 1, -20], a: [0, -7.2, 0], top: 0 }, SURFACES.hard)!;
+    const e = nextEvent({ t0: 0, p: [0, 0.6, 5], v: [0, 1, -20], a: [0, -G, 0], top: 0 }, SURFACES.hard)!;
     expect(e.type).toBe('net');
     expect(Math.sign(e.next.p[2])).toBe(1);
   });
@@ -134,7 +156,7 @@ describe('match', () => {
         for (const f of [...FORMATS.slice(0, 3).map((x) => x.format), tourFormat(2)]) {
           const { m, log } = playWithBot(
             options({ format: f, surface: SURFACES[stop.surface], players: [{ name: 'You', stats: BASE_STATS }, o] }),
-            0.07,
+            SKILLS.good,
             7,
           );
           expect(m.phase, `${o.id} ${f.games}`).toBe('over');
@@ -143,14 +165,14 @@ describe('match', () => {
   });
 
   it('is deterministic for a seed', () => {
-    const a = playWithBot(options(), 0.08, 42);
-    const b = playWithBot(options(), 0.08, 42);
+    const a = playWithBot(options(), SKILLS.casual, 42);
+    const b = playWithBot(options(), SKILLS.casual, 42);
     expect(a.m.now).toBe(b.m.now);
     expect(a.log).toEqual(b.log);
   });
 
   it('charges a double fault after two misses and never before', () => {
-    const { log } = playWithBot(options({ format: { games: 4, tiebreakTo: 7 } }), 0.2, 3);
+    const { log } = playWithBot(options({ format: { games: 4, tiebreakTo: 7 } }), SKILLS.novice, 3);
     let faults = 0;
     for (const e of log) {
       if (e.type === 'fault') faults++;
@@ -165,7 +187,11 @@ describe('match', () => {
     const m = new Match(options({ firstServer: 1, seed: 5 }));
     const log = [];
     while (m.phase !== 'over' && m.now < 600) {
-      m.press();
+      // Tap to toss when serving, then do nothing.
+      if (m.phase === 'ready') {
+        m.press('topspin');
+        m.release();
+      }
       m.step(1 / 120);
       log.push(...m.drainEvents());
     }
@@ -174,35 +200,87 @@ describe('match', () => {
     expect(pts.filter((e) => e.type === 'point' && e.to === 0 && e.reason !== 'doubleFault')).toHaveLength(0);
   });
 
-  it('ignores a wild early swipe instead of wasting the shot', () => {
-    const m = new Match(options({ mode: 'rally', firstServer: 1, seed: 5 }));
-    while (!m.cue?.plan) m.step(1 / 120);
-    const cue = m.cue!;
-    if (cue.plan!.t - m.now > EARLIEST) {
-      m.swing({ at: m.now, angle: 0, power: 0.5, curve: 0, touch: false });
-      expect(m.cue!.swung).toBe(false);
-      expect(m.drainEvents().some((e) => e.type === 'tooEarly')).toBe(true);
+  /** Runs a rally feed up to the first human strike, acting through `play`. */
+  const strike = (play: (m: Match) => void, over: Partial<MatchOptions> = {}) => {
+    const m = new Match(options({ mode: 'rally', firstServer: 1, seed: 5, ...over }));
+    while (m.now < 12) {
+      play(m);
+      m.step(1 / 120);
+      const hit = m.drainEvents().find((e) => e.type === 'hit' && e.side === 0);
+      if (hit?.type === 'hit') return { hit, m };
     }
-    while (m.now < m.cue!.ideal) m.step(1 / 120);
-    m.swing({ at: m.now, angle: 0, power: 0.5, curve: 0, touch: false });
-    for (let i = 0; i < 60; i++) m.step(1 / 120);
-    const hit = m.drainEvents().find((e) => e.type === 'hit' && e.side === 0);
-    expect(hit).toMatchObject({ grade: 'perfect' });
-    expect(SWING_LEAD).toBeLessThan(EARLIEST);
+    return { hit: null, m };
+  };
+  const hold = (shot: ShotType, stick: [number, number], when = 0) => (m: Match) => {
+    const cue = m.cue;
+    if (!cue || cue.swung) return;
+    m.setStick(...stick);
+    if (!m.winding) m.press(shot);
+    else if (m.now >= cue.ideal + when) m.release();
+  };
+
+  it('grades a release on the ring as perfect and a held button as late', () => {
+    expect(strike(hold('topspin', [0, 0])).hit).toMatchObject({ grade: 'perfect', shot: 'topspin' });
+    expect(strike(hold('topspin', [0, 0], 9)).hit).toMatchObject({ grade: 'late' });
+    expect(strike(hold('topspin', [0, 0], -0.4)).hit).toMatchObject({ grade: 'early' });
   });
 
-  it('works in manual movement mode', () => {
-    const m = new Match(options({ mode: 'rally', autoRun: false, firstServer: 1, seed: 9 }));
-    let hits = 0;
-    while (m.now < 40) {
-      const cue = m.cue;
-      if (cue?.plan) {
-        m.moveTo(cue.plan.ball[0] - 0.7, 12.4);
-        if (m.now >= cue.ideal) m.swing({ at: m.now, angle: 0, power: 0.5, curve: 0, touch: false });
+  it('aims with the stick and gives each shot its own flight', () => {
+    expect(strike(hold('topspin', [1, 0])).hit!.target[0]).toBeGreaterThan(2.5);
+    expect(strike(hold('topspin', [-1, 0])).hit!.target[0]).toBeLessThan(-2.5);
+    const of = (shot: ShotType) => strike(hold(shot, [0, 0])).hit!;
+    expect(of('flat').speed).toBeGreaterThan(of('topspin').speed);
+    expect(of('topspin').speed).toBeGreaterThan(of('slice').speed);
+    expect(of('drop').target[1]).toBeGreaterThan(-4.5);
+    expect(of('lob').target[1]).toBeLessThan(-8);
+  });
+
+  it('runs where the stick points and stops when it is let go', () => {
+    const m = new Match(options({ firstServer: 1, seed: 5 }));
+    for (let i = 0; i < 60; i++) m.step(1 / 120);
+    const from = m.bodies[0].x;
+    m.setStick(-1, 0);
+    for (let i = 0; i < 60; i++) m.step(1 / 120);
+    expect(m.bodies[0].x).toBeLessThan(from - 1.5);
+    m.setStick(0, 0);
+    for (let i = 0; i < 40; i++) m.step(1 / 120);
+    const rest = m.bodies[0].x;
+    for (let i = 0; i < 20; i++) m.step(1 / 120);
+    expect(Math.abs(m.bodies[0].x - rest)).toBeLessThan(0.1);
+  });
+
+  it('runs to the ball by itself only when asked to', () => {
+    const idle = (autoRun: boolean) => {
+      const m = new Match(options({ mode: 'rally', firstServer: 1, seed: 5, autoRun, footwork: 0 }));
+      m.bodies[0].x = m.bodies[0].tx = -4;
+      while (!m.cue?.plan) m.step(1 / 120);
+      m.bodies[0].x = -4;
+      const goal = m.cue!.plan!.t;
+      while (m.now < goal - 0.05 && m.cue?.plan) m.step(1 / 120);
+      return m.bodies[0].x;
+    };
+    expect(idle(true)).toBeGreaterThan(-2.5);
+    expect(idle(false)).toBeLessThan(-3.5);
+  });
+
+  it('serves by hold-and-release or by tap, then tap', () => {
+    for (const twoTaps of [false, true]) {
+      const m = new Match(options({ firstServer: 0, seed: 3 }));
+      while (m.now < 1) m.step(1 / 120);
+      m.press('flat');
+      expect(m.phase).toBe('toss');
+      if (twoTaps) {
+        m.step(1 / 120);
+        m.release();
       }
-      m.step(1 / 120);
-      hits += m.drainEvents().filter((e) => e.type === 'hit' && e.side === 0).length;
+      const { ideal } = m.cue!;
+      while (m.now < ideal - 0.1) m.step(1 / 120);
+      if (twoTaps) m.press('flat');
+      while (m.now < ideal) m.step(1 / 120);
+      m.release();
+      for (let i = 0; i < 60; i++) m.step(1 / 120);
+      expect(m.drainEvents().find((e) => e.type === 'hit')).toMatchObject({ serve: true, grade: 'perfect', shot: 'flat' });
     }
-    expect(hits).toBeGreaterThan(5);
+    expect(SWING_LEAD).toBeGreaterThan(0);
   });
 });

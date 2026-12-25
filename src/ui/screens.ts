@@ -347,7 +347,7 @@ export class Screens {
       this.act.tap();
       this.settings();
     };
-    const toggle = (label: string, note: string, key: 'sound' | 'music' | 'haptics' | 'autoRun') =>
+    const toggle = (label: string, note: string, key: 'sound' | 'music' | 'haptics' | 'runForMe' | 'swapSides') =>
       h(
         'button',
         { class: 'toggle', role: 'switch', 'aria-checked': String(s[key]), onclick: apply(() => (s[key] = !s[key])) },
@@ -355,9 +355,9 @@ export class Screens {
         h('i'),
       );
     const assists: [Assist, string, string][] = [
-      ['relaxed', 'Relaxed', 'Wide timing, slower ball'],
+      ['relaxed', 'Relaxed', 'Wide timing, slower ball, more help with footwork'],
       ['standard', 'Standard', 'As designed'],
-      ['pro', 'Pro', 'Tight timing'],
+      ['pro', 'Pro', 'Tight timing, no help'],
     ];
     this.set(
       'sheet',
@@ -365,7 +365,7 @@ export class Screens {
       h(
         'div',
         { class: 'scroll' },
-        h('h2', null, 'Timing'),
+        h('h2', null, 'Difficulty'),
         h(
           'div',
           { class: 'grid3' },
@@ -373,7 +373,8 @@ export class Screens {
             h('button', { class: `chip ${s.assist === id ? 'on' : ''}`, 'aria-pressed': String(s.assist === id), onclick: apply(() => (s.assist = id)) }, h('b', null, l), h('small', null, n)),
           ),
         ),
-        toggle('Automatic footwork', s.autoRun ? 'Your player runs to the ball. Tap to choose where to recover.' : 'You run the court. Tap where you want to stand.', 'autoRun'),
+        toggle('Run for me', 'Your player chases the ball whenever you let go of the stick', 'runForMe'),
+        toggle('Swap sides', 'Shots on the left, stick on the right', 'swapSides'),
         toggle('Sound', '', 'sound'),
         toggle('Music', '', 'music'),
         toggle('Haptics', 'Feel the strike on iPhone', 'haptics'),

@@ -148,28 +148,17 @@ export class Stage {
     }
     // Play: behind the baseline, high enough to read depth. Portrait sits higher and further back.
     const x = this.follow;
-    const pos = new THREE.Vector3(x * mix(0.62, 0.4), mix(15.2, 9.2), mix(26, 24.6));
-    const look = new THREE.Vector3(x * mix(0.42, 0.24), 0, mix(0.1, 2.4));
+    const pos = new THREE.Vector3(x * mix(0.8, 0.6), mix(15.6, 9.4), mix(27, 25.4));
+    const look = new THREE.Vector3(x * mix(0.7, 0.42), 0, mix(5.6, 4.1)); // Low, so the thumbs cover clay and not the player.
     // Fit the near baseline across the screen whatever the shape.
     const dist = Math.hypot(pos.y, pos.z - 12);
     const halfW = mix(5.0, 9.4);
     const need = 2 * Math.atan(halfW / dist / aspect) * (180 / Math.PI);
-    return { pos, look, fov: THREE.MathUtils.clamp(need, mix(48, 36), 66) };
+    return { pos, look, fov: THREE.MathUtils.clamp(need, mix(54, 37), 66) };
   }
 
   rotateLocker(d: number): void {
     this.spin += d;
-  }
-
-  /** Where a screen point meets the court. */
-  pickCourt(x: number, y: number): { x: number; z: number } | null {
-    const ray = new THREE.Raycaster();
-    ray.setFromCamera(new THREE.Vector2((x / window.innerWidth) * 2 - 1, 1 - (y / window.innerHeight) * 2), this.camera);
-    const o = ray.ray.origin;
-    const d = ray.ray.direction;
-    if (d.y >= -0.01) return null;
-    const k = -o.y / d.y;
-    return { x: o.x + d.x * k, z: o.z + d.z * k };
   }
 
   project(p: [number, number, number]): { x: number; y: number } {
@@ -217,7 +206,7 @@ export class Stage {
 
     // Track the player and lean toward the ball without ever swinging enough to disorient.
     const b = match.bodies[0];
-    const aim = match.phase === 'rally' ? b.x * 0.75 + p[0] * 0.12 : b.x * 0.5;
+    const aim = match.phase === 'rally' ? b.x * 0.92 + p[0] * 0.08 : b.x * 0.8;
     this.follow += (aim - this.follow) * (1 - Math.exp(-dt * 3.2));
     const f = this.framing(match);
     const ease = 1 - Math.exp(-dt * (this.shot === 'play' ? 5 : 3.2));

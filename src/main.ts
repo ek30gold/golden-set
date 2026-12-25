@@ -6,13 +6,13 @@ import { FORMATS, TOUR, tourForgiveness, tourFormat, type Opponent } from './sim
 import type { MatchFormat } from './sim/score';
 import { Stage } from './render/stage';
 import { THEMES } from './render/venue';
-import { Input } from './input';
+import { Controls } from './controls';
 import { Hud } from './ui/hud';
 import { Screens, allOpponents, findOpponent, mph } from './ui/screens';
 import { renderPortraits } from './ui/portraits';
 import { sound } from './platform/audio';
 import { buzz, onBackground, setHaptics } from './platform/native';
-import { assistFactor, loadProfile, myLook, myStats, nextOpponent, profile, resetProfile, saveProfile } from './profile';
+import { assistFactor, footworkHelp, loadProfile, myLook, myStats, nextOpponent, profile, resetProfile, saveProfile } from './profile';
 
 type Scene = 'attract' | 'match' | 'rally' | 'coach';
 
@@ -20,17 +20,18 @@ const STEP = 1 / 120;
 const PARTNER: Opponent = { ...TOUR[0]!.opponents[1]!, name: 'Coach' };
 
 const COACH = [
-  { title: 'Flick up to swing', body: 'A ring closes on the ball. Flick as the two circles meet.', goal: 3 },
-  { title: 'Steer with the angle', body: 'Tilt your flick to aim. Hit one to the left and one to the right.', goal: 2 },
-  { title: 'Swipe down for touch', body: 'It drops the ball short, or lobs a rival who is at the net.', goal: 1 },
-  { title: 'Your serve', body: 'Touch and the ball goes up. Flick up as the ring closes. Land one in the box.', goal: 1 },
+  { title: 'Run', body: 'Drag the stick to move. Reach each marker.', goal: 2 },
+  { title: 'Hold, then let go', body: 'Press the big button as the ball comes. Let go when the ring meets the ball.', goal: 3 },
+  { title: 'Aim with the stick', body: 'While you hold a shot, the stick aims it. Hit one left and one right.', goal: 2 },
+  { title: 'Change the shot', body: 'Press the other buttons, or swipe toward them from the middle. Hit three different ones.', goal: 3 },
+  { title: 'Your serve', body: 'Press to toss. Let go as the ring closes. The stick picks the corner.', goal: 1 },
 ] as const;
 
 class Game {
   private readonly stage: Stage;
   private readonly hud: Hud;
   private readonly screens: Screens;
-  private readonly input: Input;
+  private readonly controls: Controls;
   private match!: Match;
   private scene: Scene = 'attract';
   private rival: Opponent = TOUR[0]!.opponents[0]!;
@@ -43,7 +44,7 @@ class Game {
   private slow = 1;
   private slowUntil = 0;
   private rally = { score: 0, streak: 0, lives: 3, hits: 0 };
-  private coach = { step: 0, done: 0, left: false, right: false };
+  private coach = { step: 0, done: 0, left: false, right: false, shots: new Set<string>() };
   private timers = new Set<number>();
   private venueKey = '';
 
@@ -78,23 +79,18 @@ class Game {
         buzz('light');
       },
     });
-    this.input = new Input(canvas, {
-      press: () => {
+    this.controls = new Controls(document.querySelector<HTMLElement>('#controls')!, canvas, {
+      stick: (x, z) => this.match?.setStick(x, z),
+      press: (shot) => {
         sound.unlock();
-        if (this.live) {
-          this.match.press();
-          this.match.skip();
-        }
+        if (this.live) this.match.press(shot);
       },
-      swipe: (s, age) => {
+      change: (shot) => this.live && this.match.change(shot),
+      release: () => {
         if (!this.live) return;
-        const since = (performance.now() - this.lastFrame) / 1000;
-        this.match.swing({ ...s, at: this.match.now + (Math.min(since, 0.05) - age) * this.tempo });
-      },
-      tap: (x, y) => {
-        if (!this.live) return;
-        const p = this.stage.pickCourt(x, y);
-        if (p && p.z > 0.5) this.match.moveTo(p.x, p.z);
+        // The simulation is up to a frame behind the finger.
+        const since = Math.min((performance.now() - this.lastFrame) / 1000, 0.05);
+        this.match.release(this.match.now + since * this.tempo);
       },
       drag: (dx) => {
         if (this.stage.shot === 'locker') this.stage.rotateLocker(-dx * 0.012);
@@ -140,13 +136,15 @@ class Game {
     const simDt = this.paused ? 0 : dt * this.tempo * this.slow;
     this.debt += simDt;
     while (this.debt >= STEP) {
-      const cue = this.match.cue;
-      if (this.live && cue && !cue.swung && this.match.now > cue.ideal + 0.1) this.input.flush();
       this.match.step(STEP);
       this.debt -= STEP;
       for (const e of this.match.drainEvents()) this.on(e);
     }
-    if (this.inPlay) this.hud.update(this.match);
+    if (this.inPlay) {
+      this.hud.update(this.match);
+      this.controls.update(this.match.winding);
+      if (this.scene === 'coach') this.coachMove();
+    }
     this.stage.render(this.match, dt, simDt, this.live);
   }
 
@@ -201,7 +199,8 @@ class Game {
       human: [!demo, false],
       firstServer: 0,
       forgiveness: 1.3 * assistFactor(),
-      autoRun: demo || profile.settings.autoRun,
+      autoRun: demo || profile.settings.runForMe,
+      footwork: footworkHelp(),
       ...over,
     });
     this.stage.setAthletes({ look: myLook(), left: profile.leftHanded }, { look: rival.look, left: !!rival.leftHanded });
@@ -210,7 +209,7 @@ class Game {
     this.slow = 1;
     this.slowUntil = 0;
     this.debt = 0;
-    this.input.enabled = true;
+    this.controls.show(false, false);
   }
 
   private attract(venue: number): void {
@@ -267,6 +266,7 @@ class Game {
 
   private enterCourt(kind: 'match' | 'rally' | 'coach'): void {
     this.screens.clear();
+    this.controls.show(true, profile.settings.swapSides);
     const intro = this.stage.shot === 'versus' || this.stage.shot === 'victory';
     this.stage.shot = 'play';
     if (intro) this.stage.cut(this.match);
@@ -316,8 +316,9 @@ class Game {
   private playCoach(): void {
     this.replay = () => this.playCoach();
     this.tour = null;
-    this.coach = { step: 0, done: 0, left: false, right: false };
+    this.coach = { step: 0, done: 0, left: false, right: false, shots: new Set() };
     this.begin('coach', 0, PARTNER, { mode: 'practice', format: { games: 0, tiebreakTo: 7 }, firstServer: 1, forgiveness: 1.6, autoRun: true });
+    this.match.setDrill('move');
     this.enterCourt('coach');
     this.showCoach();
   }
@@ -325,12 +326,15 @@ class Game {
   private pause(): void {
     if (this.paused || !this.inPlay || this.match.phase === 'over') return;
     this.paused = true;
+    this.controls.show(false, false);
+    this.match.letGo();
     this.screens.pause(true);
   }
 
   private resume(): void {
     this.paused = false;
     this.screens.clear();
+    this.controls.show(true, profile.settings.swapSides);
     if (this.scene === 'coach') this.showCoach();
   }
 
@@ -366,16 +370,13 @@ class Game {
       case 'ready':
         this.stage.setMoods('play', 'play');
         sound.hush();
-        this.hud.setHint(e.server === 0 && this.scene !== 'coach' ? 'Touch to toss, flick up to serve' : '');
+        this.hud.setHint(e.server === 0 && this.scene !== 'coach' ? 'Hold a shot to toss, let go as the ring closes' : '');
         return;
       case 'toss':
         this.hud.setHint('');
         return;
-      case 'tooEarly':
-        this.hud.flashGrade('Wait for it', 'soft');
-        return;
       case 'whiff':
-        this.hud.flashGrade('Out of reach', 'soft');
+        this.hud.flashGrade('Out of reach', 'soft', '', this.overhead());
         sound.swish();
         return;
       case 'heatReady':
@@ -391,7 +392,7 @@ class Game {
         return;
       case 'target': {
         this.rally.score += 50 * this.multiplier();
-        this.hud.flashGrade('Bullseye', 'ball', `+${50 * this.multiplier()}`);
+        this.hud.flashGrade('Bullseye', 'ball', `+${50 * this.multiplier()}`, this.overhead());
         this.hud.setRally(this.rally.score, this.multiplier(), this.rally.lives);
         sound.chime(this.rally.streak % 7);
         buzz('success');
@@ -420,15 +421,15 @@ class Game {
       this.stage.bump(1);
       this.stage.venue.excite(0.5);
       this.slowmo(0.12, 150);
-      this.hud.flashGrade('Heat', 'hot', speed);
+      this.hud.flashGrade('Heat', 'hot', speed, this.overhead());
     } else if (e.grade === 'perfect') {
       buzz('heavy');
       this.stage.bump(0.3);
       this.slowmo(0.3, 55);
-      this.hud.flashGrade(word, 'ball', speed);
+      this.hud.flashGrade(word, 'ball', speed, this.overhead());
     } else {
       buzz(e.grade === 'great' ? 'medium' : 'light');
-      this.hud.flashGrade(word, e.grade === 'early' || e.grade === 'late' ? 'soft' : 'plain', speed);
+      this.hud.flashGrade(word, e.grade === 'early' || e.grade === 'late' ? 'soft' : 'plain', speed, this.overhead());
     }
     if (this.scene === 'rally') {
       this.rally.hits++;
@@ -439,6 +440,12 @@ class Game {
       if (this.rally.streak % 10 === 0) this.stage.venue.excite(0.6);
     }
     if (this.scene === 'coach') this.coachHit(e);
+  }
+
+  /** Screen position just above the player's head. */
+  private overhead(): { x: number; y: number } {
+    const b = this.match.bodies[0];
+    return this.stage.project([b.x, 2.5, b.z]);
   }
 
   private multiplier(): number {
@@ -480,6 +487,7 @@ class Game {
     sound.applause(1);
     this.later(1300, () => {
       this.inPlay = false;
+      this.controls.show(false, false);
       this.hud.show(null);
       this.stage.victor = winner;
       this.stage.shot = 'victory';
@@ -539,6 +547,7 @@ class Game {
     this.hud.say('Rally over', '', 'plain', 900);
     this.later(1200, () => {
       this.inPlay = false;
+      this.controls.show(false, false);
       this.hud.show(null);
       sound.music(true);
       const s = this.match.stats[0];
@@ -553,14 +562,24 @@ class Game {
     this.screens.coach(this.coach.step, COACH.length, s.title, s.body, `${this.coach.done}/${s.goal}`);
   }
 
+  /** First step: stand on two markers. */
+  private coachMove(): void {
+    const c = this.coach;
+    const goal = c.step === 0 && c.done < 2 ? { x: c.done ? 2.6 : -2.6, z: c.done ? 10.4 : 13.4 } : null;
+    this.stage.effects.goal = goal;
+    if (!goal) return;
+    const b = this.match.bodies[0];
+    if (Math.hypot(b.x - goal.x, b.z - goal.z) < 0.7) this.coachScore();
+  }
+
   private coachMiss(): void {
     this.hud.say('Try that again', '', 'plain', 1100);
   }
 
   private coachHit(e: Hit): void {
     const c = this.coach;
-    if (c.step === 0 && e.grade !== 'early' && e.grade !== 'late') this.coachScore();
-    else if (c.step === 1) {
+    if (c.step === 1 && e.grade !== 'early' && e.grade !== 'late') this.coachScore();
+    else if (c.step === 2) {
       if (e.target[0] < -1.2 && !c.left) {
         c.left = true;
         this.coachScore();
@@ -568,11 +587,14 @@ class Game {
         c.right = true;
         this.coachScore();
       }
-    } else if (c.step === 2 && e.kind.endsWith('Touch')) this.coachScore();
+    } else if (c.step === 3 && e.shot !== 'topspin' && !c.shots.has(e.shot)) {
+      c.shots.add(e.shot);
+      this.coachScore();
+    }
   }
 
   private coachBounce(good: boolean, pos: [number, number, number]): void {
-    if (this.coach.step === 3 && good && pos[2] < 0) this.coachScore();
+    if (this.coach.step === 4 && good && pos[2] < 0) this.coachScore();
   }
 
   private coachScore(): void {
@@ -586,7 +608,8 @@ class Game {
       c.done = 0;
       c.step++;
       if (c.step < COACH.length) {
-        if (c.step === 3) this.match.setDrill('serve');
+        if (c.step === 1) this.match.setDrill('rally');
+        if (c.step === 4) this.match.setDrill('serve');
         this.showCoach();
         return;
       }
@@ -594,6 +617,7 @@ class Game {
       saveProfile();
       this.match.finish();
       this.inPlay = false;
+      this.controls.show(false, false);
       this.hud.show(null);
       this.stage.effects.confetti(this.vec([0, 0, 11]));
       this.stage.venue.excite(1);

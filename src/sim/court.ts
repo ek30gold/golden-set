@@ -31,10 +31,10 @@ export interface Surface {
 }
 
 export const SURFACES: Record<Surface['id'], Surface> = {
-  hard: { id: 'hard', label: 'Hard', bounce: 0.76, skid: 0.7 },
-  clay: { id: 'clay', label: 'Clay', bounce: 0.82, skid: 0.6 },
-  grass: { id: 'grass', label: 'Grass', bounce: 0.68, skid: 0.78 },
-  carpet: { id: 'carpet', label: 'Glass', bounce: 0.72, skid: 0.8 },
+  hard: { id: 'hard', label: 'Hard', bounce: 0.71, skid: 0.72 },
+  clay: { id: 'clay', label: 'Clay', bounce: 0.75, skid: 0.62 },
+  grass: { id: 'grass', label: 'Grass', bounce: 0.62, skid: 0.8 },
+  carpet: { id: 'carpet', label: 'Glass', bounce: 0.67, skid: 0.8 },
 };
 
 /** Is a landing point inside the singles court on side `s`? Lines count as in. */

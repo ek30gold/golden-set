@@ -1,25 +1,36 @@
 # Golden Set
 
-A swipe-to-hit 3D tennis game for iPhone, iPad and the browser. Plays in portrait or landscape and switches when you turn the device.
+A 3D tennis game for iPhone, iPad and the browser. Plays in portrait or landscape and switches when you turn the device.
 
 ## How to play
 
+Left thumb on the stick, right thumb on the shots.
+
 | Do this | To |
 |---|---|
-| Flick up as the ring closes on the ball | Hit. Better timing gives a faster, more accurate shot |
-| Tilt the flick left or right | Aim |
-| Flick faster | Hit harder |
-| Bend the flick | Curl the ball |
-| Swipe down | Drop shot, or a lob when your rival is at the net |
-| Touch, then flick up | Toss and serve |
-| Tap the court | Move there yourself. Otherwise your player runs to the ball |
+| Drag anywhere on the left | Run |
+| Hold a shot button | Wind up. Your feet set and the stick now aims |
+| Let go as the ring closes on the ball | Hit. Better timing gives a faster, more accurate shot |
+| Hold for longer | Hit harder |
+| Swipe from the middle toward a button | Play that shot without looking down |
+| Press, then let go as the ring closes | Toss and serve. The stick picks the corner |
+
+| Shot | What it does |
+|---|---|
+| Topspin | Dips into the court and kicks up. The safe choice |
+| Flat | Fastest, lowest over the net, easiest to miss |
+| Slice | Floats, then stays low. Buys time and draws errors |
+| Lob | Over a rival at the net |
+| Drop | Barely clears the net |
+
+On a keyboard: WASD or arrows to run, K or Space for topspin, I lob, J slice, L flat, M drop.
 
 - **World Tour:** twelve rivals over four courts, each with its own surface: Rooftop Open (hard), Costa Classic (clay), The Lawns (grass) and Aurora Finals (carpet).
 - **Quick match:** any rival, any court, four match lengths.
 - **Rally:** hit targets until you have used three lives.
 - **Lesson:** the controls, step by step.
 - **Locker:** spend stars on training and kit.
-- **Settings:** relaxed, standard or pro timing.
+- **Settings:** three difficulty levels, automatic running, and swapped sides for the controls.
 
 Progress is saved on the device. There are no accounts, ads, tracking or network calls.
 
@@ -58,5 +69,5 @@ npm run icons      # redraws the icons from art/icon.svg
 
 - `src/sim`: the match itself (ball flight, footwork, rivals, scoring). Fixed steps, seeded, no graphics.
 - `src/render`: draws the match with Three.js. Every model is built in code.
-- `src/ui`, `src/input.ts`, `src/platform`: menus, flicks, sound, haptics and saving.
+- `src/ui`, `src/controls.ts`, `src/platform`: menus, joystick and shots, sound, haptics and saving.
 - `ios`: the app shell, made with Capacitor. After changing web code, `npm run ios:sync` copies it in; the workflows do this for you.

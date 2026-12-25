@@ -52,7 +52,7 @@ export class Hud {
       { class: 'pause', 'aria-label': 'Pause', onclick: onPause },
       svg('0 0 24 24', ['M7 5h3.4v14H7z', 'M13.6 5H17v14h-3.4z']),
     );
-    root.append(this.board, this.rally, pause, this.grade, this.call, this.hint, this.heat);
+    root.append(h('div', { class: 'corner' }, this.board, this.rally, this.heat), pause, this.grade, this.call, this.hint);
   }
 
   show(kind: 'match' | 'rally' | 'coach' | null, names: [string, string] = ['', '']): void {
@@ -103,8 +103,13 @@ export class Hud {
     this.rallyLives.replaceChildren(...[0, 1, 2].map((i) => h('i', { class: i < lives ? 'on' : '' })));
   }
 
-  /** Quick word about the strike, near the player. */
-  flashGrade(text: string, tone: Tone, sub = ''): void {
+  /** Quick word about the strike, just above the player. */
+  flashGrade(text: string, tone: Tone, sub = '', at?: { x: number; y: number }): void {
+    if (at) {
+      const w = window.innerWidth;
+      this.grade.style.left = `${Math.min(w - 80, Math.max(80, at.x))}px`;
+      this.grade.style.top = `${at.y}px`;
+    }
     this.grade.replaceChildren(h('b', null, text), sub ? h('small', null, sub) : '');
     this.replay(this.grade, `grade show ${tone}`);
   }

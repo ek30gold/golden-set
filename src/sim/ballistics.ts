@@ -1,11 +1,12 @@
 import { BALL_R, NET_HALF_SPAN, WALL_Z, netHeight, type Surface } from './court';
 
 export type Vec3 = [number, number, number];
-/**
- * Softer than real gravity. Ball speeds here are tuned for thumbs, and at true
- * gravity a drive slow enough to react to would have to be hit as a moonball.
- */
-export const G = 7.2;
+/** Real gravity. */
+export const G = 9.81;
+/** Share of horizontal speed lost to the air each second. */
+const DRAG = 0.2;
+/** Topspin drags the ball down into the court; backspin holds it up. */
+export const spinGravity = (top: number) => G * (1 + (top > 0 ? 0.6 : 0.4) * top);
 
 /**
  * One leg of the ball's path under constant acceleration. Because every leg is
@@ -122,14 +123,14 @@ export function nextEvent(l: Leg, surface: Surface): BallEvent | null {
 
   pos[1] = BALL_R;
   // Topspin kicks up and forward; backspin stays low and checks.
-  const vy = -v[1] * surface.bounce * (1 + 0.16 * l.top);
-  const keep = surface.skid * (1 + 0.1 * l.top);
+  const vy = -v[1] * surface.bounce * (1 + 0.18 * l.top);
+  const keep = surface.skid * (1 + 0.12 * l.top);
   const vx = v[0] * keep;
   const vz = v[2] * keep;
   const next: Leg =
     vy < 0.7
       ? { t0: t, p: pos, v: [vx, 0, vz], a: [-vx / ROLL_TIME, 0, -vz / ROLL_TIME], top: 0 }
-      : { t0: t, p: pos, v: [vx, vy, vz], a: [l.a[0] * 0.2, -G, 0], top: l.top * 0.3 };
+      : { t0: t, p: pos, v: [vx, vy, vz], a: [-vx * DRAG, -G, -vz * DRAG], top: l.top * 0.3 };
   return { type: 'bounce', t, pos, impact: Math.abs(v[1]), next };
 }
 
@@ -165,24 +166,26 @@ export interface ShotSpec {
 
 /** Solve for a launch that lands exactly on the target and clears the net. */
 export function solveShot(t0: number, s: ShotSpec): Leg {
-  const g = G * (1 + 0.45 * s.top);
-  const ax = s.side * 7;
+  const g = spinGravity(s.top);
   const dx = s.target[0] - s.from[0];
   const dz = s.target[1] - s.from[2];
   const dist = Math.hypot(dx, dz);
   let T = Math.max(0.12, dist / s.speed);
   let leg!: Leg;
   for (let i = 0; i < 90; i++) {
+    // Launch faster than the average speed to pay for what the air takes.
+    const held = T * (1 - 0.5 * DRAG * T);
+    const vz = dz / held;
+    const ax = s.side * 7 - DRAG * (dx / held);
     leg = {
       t0,
       p: [...s.from],
-      v: [(dx - 0.5 * ax * T * T) / T, (BALL_R - s.from[1] + 0.5 * g * T * T) / T, dz / T],
-      a: [ax, -g, 0],
+      v: [(dx - 0.5 * ax * T * T) / T, (BALL_R - s.from[1] + 0.5 * g * T * T) / T, vz],
+      a: [ax, -g, -DRAG * vz],
       top: s.top,
     };
-    const crossesNet = s.from[2] * s.target[1] < 0;
-    if (!crossesNet) break;
-    const p = posAt(leg, t0 - s.from[2] / leg.v[2]);
+    if (s.from[2] * s.target[1] >= 0) break; // Never crosses the net.
+    const p = posAt(leg, t0 + crossing(leg.p[2], leg.v[2], leg.a[2], 0));
     if (p[1] >= netHeight(p[0]) + BALL_R + s.clearance) break;
     T *= 1.025;
   }

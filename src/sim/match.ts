@@ -39,18 +39,19 @@ export type SwingKind = 'fh' | 'bh' | 'fhVolley' | 'bhVolley' | 'fhTouch' | 'bhT
 export type Grade = 'perfect' | 'great' | 'good' | 'early' | 'late';
 export type PointReason = 'ace' | 'winner' | 'out' | 'net' | 'doubleFault' | 'doubleBounce';
 
-/** A finished swipe, already normalised by the input layer. */
-export interface Swipe {
-  /** Seconds, in match time, when the flick began. */
+export type ShotType = 'topspin' | 'flat' | 'slice' | 'lob' | 'drop';
+
+/** A shot the human has released, waiting for the ball to arrive. */
+interface Release {
+  /** Match time the button was let go. */
   at: number;
-  /** Radians from straight up the screen; positive is right. */
-  angle: number;
-  /** 0..1 */
-  power: number;
-  /** -1..1 */
-  curve: number;
-  /** Downward swipe: drop shot, or a lob if the opponent is at the net. */
-  touch: boolean;
+  shot: ShotType;
+  /** 0..1: how long it was held. */
+  charge: number;
+  /** Where the stick pointed: x right, z toward the camera, each -1..1. */
+  aim: [number, number];
+  /** Never let go: the game swung on the player's behalf. */
+  auto: boolean;
 }
 
 export interface Plan {
@@ -70,6 +71,7 @@ export interface Hit {
   pos: Vec3;
   kind: SwingKind;
   grade: Grade | null;
+  shot: ShotType;
   /** Launch speed in m/s. */
   speed: number;
   heat: boolean;
@@ -84,7 +86,6 @@ export type MatchEvent =
   | { type: 'net'; pos: Vec3; cord: boolean; impact: number }
   | { type: 'wall'; pos: Vec3; impact: number }
   | { type: 'whiff'; side: Side }
-  | { type: 'tooEarly' }
   | { type: 'fault'; reason: 'net' | 'out' }
   | { type: 'let' }
   | { type: 'target'; pos: Vec3 }
@@ -99,6 +100,8 @@ export interface PlayerBody {
   vz: number;
   tx: number;
   tz: number;
+  /** Share of top speed to use, 0..1. */
+  pace: number;
   /** Feet are planted until this time: the split-step before reacting. */
   holdUntil: number;
   plan: Plan | null;
@@ -107,6 +110,8 @@ export interface PlayerBody {
 }
 
 export type Mode = 'match' | 'rally' | 'practice';
+/** Practice: `move` leaves the ball out of it. */
+export type Drill = 'move' | 'rally' | 'serve';
 export type Phase = 'ready' | 'toss' | 'rally' | 'dead' | 'over';
 
 export interface MatchOptions {
@@ -119,8 +124,10 @@ export interface MatchOptions {
   firstServer: Side;
   /** Widens (>1) or narrows the timing windows. */
   forgiveness: number;
-  /** Run to the ball automatically. */
+  /** Run to the ball whenever the stick is idle. */
   autoRun: boolean;
+  /** Help with the last steps once close to the ball, 0 (none) to 1. */
+  footwork: number;
   seed?: number;
 }
 
@@ -134,10 +141,12 @@ export interface SideStats {
   topSpeed: number;
 }
 
-/** The flick should begin this long before contact; it is the arm's travel time. */
+/** Let go this long before contact; it is the arm's travel time. */
 export const SWING_LEAD = 0.16;
-/** Flicks earlier than this are ignored, so a stray swipe never wastes the shot. */
-export const EARLIEST = 0.72;
+/** Holding a shot this long gives full power. */
+export const FULL_CHARGE = 0.55;
+/** A button let go this soon after the toss only threw the ball up. */
+const TOSS_TAP = 0.36;
 const WINDOWS = { perfect: 0.055, great: 0.115, good: 0.2 };
 /** Exported so the timing ring can glow at exactly the right moment. */
 export const WINDOW_PERFECT = WINDOWS.perfect;
@@ -176,7 +185,7 @@ export class Match {
   target: { x: number; z: number; r: number } | null = null;
   /** Rally mode: practice partner tempo, 0..1. */
   tempo = 0;
-  drill: 'rally' | 'serve' = 'rally';
+  drill: Drill = 'rally';
   readonly rng: Rng;
 
   private events: MatchEvent[] = [];
@@ -187,10 +196,17 @@ export class Match {
   private cordTouched = false;
   private phaseAt = 0;
   private aiServeAt = 0;
-  private swipe: Swipe | null = null;
-  private home: { x: number; z: number } | null = null;
+  private queued: Release | null = null;
+  private held: { shot: ShotType; since: number } | null = null;
+  private stick: [number, number] = [0, 0];
+  private replanAt = 0;
+  private pushing = false;
+  /** The human has already swung at, or been passed by, this ball. */
+  private beaten = false;
   private approach: [boolean, boolean] = [false, false];
   private incomingSpeed = 0;
+  /** When the ball was last hit. */
+  private struckAt = 0;
   private moveFrom: [number, number] = [0, 0];
 
   constructor(readonly opts: MatchOptions) {
@@ -203,6 +219,7 @@ export class Match {
       vz: 0,
       tx: 0,
       tz: sgn(s) * BASELINE_HOME,
+      pace: 1,
       holdUntil: 0,
       plan: null,
       swing: null,
@@ -239,11 +256,26 @@ export class Match {
   get cue(): { ideal: number; plan: Plan | null; swung: boolean } | null {
     if (!this.opts.human[0]) return null;
     if (this.phase === 'toss' && this.server === 0) {
-      return { ideal: this.leg.t0 + SERVE_CONTACT - SWING_LEAD, plan: null, swung: this.swipe !== null };
+      return { ideal: this.leg.t0 + SERVE_CONTACT - SWING_LEAD, plan: null, swung: this.queued !== null };
     }
     const plan = this.bodies[0].plan;
     if (this.phase !== 'rally' || !plan) return null;
-    return { ideal: plan.t - SWING_LEAD, plan, swung: this.swipe !== null };
+    return { ideal: plan.t - SWING_LEAD, plan, swung: this.queued !== null };
+  }
+
+  /** The shot being wound up, for the on-screen controls. */
+  get winding(): { shot: ShotType; charge: number } | null {
+    return this.held && { shot: this.held.shot, charge: this.chargeAt(this.now) };
+  }
+
+  /** Where the human's shot would land if struck cleanly right now. */
+  get aim(): [number, number] | null {
+    const q = this.queued;
+    const shot = q?.shot ?? this.held?.shot;
+    if (!shot || !this.opts.human[0]) return null;
+    if (this.phase === 'toss' && this.server === 0) return this.serveTarget(q?.aim ?? this.stick);
+    if (this.phase !== 'rally' || this.lastHitter === 0) return null;
+    return this.shotTarget(shot, q?.aim ?? this.stick);
   }
 
   drainEvents(): MatchEvent[] {
@@ -254,46 +286,66 @@ export class Match {
 
   // ---------------------------------------------------------------- human input
 
-  /** Touch down: starts the toss when it is the human's serve. */
-  press(): void {
-    if (this.phase === 'ready' && this.server === 0 && this.opts.human[0] && this.now - this.phaseAt > 0.35) {
+  /** Joystick position: x right, z toward the camera. */
+  setStick(x: number, z: number): void {
+    this.stick = [x, z];
+  }
+
+  /** A shot button goes down. On your serve this also throws the ball up. */
+  press(shot: ShotType): void {
+    if (!this.opts.human[0]) return;
+    if (this.phase === 'dead') return this.skip();
+    if (this.phase === 'ready' && this.server === 0) {
+      if (this.now - this.phaseAt < 0.35) return;
       this.toss(0);
     }
+    if (!this.queued) this.held = { shot, since: this.now };
   }
 
-  swing(s: Swipe): void {
-    if (this.swipe) return;
+  /** Slide to a different shot without letting go. */
+  change(shot: ShotType): void {
+    if (this.held) this.held.shot = shot;
+  }
+
+  /** The button comes up at match time `at`: swing. */
+  release(at = this.now): void {
+    const h = this.held;
+    if (!h) return;
+    if (this.phase === 'toss' && this.server === 0 && at - this.leg.t0 < TOSS_TAP) {
+      this.held = null; // Tapped to toss; the next press is the swing.
+      return;
+    }
+    this.queue(at, false);
+  }
+
+  /** Forget a held button, for example when the game is paused. */
+  letGo(): void {
+    this.held = null;
+    this.stick = [0, 0];
+  }
+
+  private queue(at: number, auto: boolean): void {
+    const h = this.held!;
+    const charge = this.chargeAt(at);
+    this.held = null;
     if (this.phase === 'toss' && this.server === 0) {
-      this.swipe = s;
-      this.bodies[0].swing = this.serveSwing(0, Math.max(this.leg.t0 + SERVE_CONTACT, s.at + SWING_LEAD));
-      return;
+      this.queued = { at, shot: h.shot, charge, aim: [...this.stick], auto };
+      this.bodies[0].swing = this.serveSwing(0, this.serveContact(at));
+    } else if (this.phase === 'rally' && this.lastHitter === 1 && this.bodies[0].plan) {
+      this.queued = { at, shot: h.shot, charge, aim: [...this.stick], auto };
     }
-    const plan = this.bodies[0].plan;
-    if (this.phase !== 'rally' || this.lastHitter === 0 || !plan) return;
-    if (plan.t - s.at > EARLIEST) {
-      this.events.push({ type: 'tooEarly' });
-      return;
-    }
-    this.swipe = s;
   }
 
-  /** Tap to choose a court position. With auto-run on this sets where you recover to. */
-  moveTo(x: number, z: number): void {
-    if (this.phase !== 'rally') return;
-    // Once the ball is on the racket the feet are set.
-    const plan = this.bodies[0].plan;
-    if (plan && (this.swipe || plan.t - this.now < 0.12)) return;
-    const cz = clamp(z, 1.4, WALL_LIMIT);
-    this.home = { x: clamp(x, -7, 7), z: cz };
-    const b = this.bodies[0];
-    if (!this.opts.autoRun || this.lastHitter === 0) {
-      b.tx = this.home.x;
-      b.tz = cz;
-      if (this.lastHitter === 1) this.replan(0);
-    } else if (cz < 7) {
-      // Charging the net mid-exchange re-plans so the ball can be volleyed.
-      this.replan(0, { x: this.home.x, z: cz });
-    }
+  private chargeAt(t: number): number {
+    if (!this.held) return 0;
+    // Winding up only counts from when the ball is on its way.
+    const from = Math.max(this.held.since, this.struckAt);
+    return clamp((t - from) / FULL_CHARGE, 0, 1);
+  }
+
+  private serveContact(at: number): number {
+    const best = this.leg.t0 + SERVE_CONTACT;
+    return clamp(at + SWING_LEAD, best, best + 0.12);
   }
 
   /** Skip the pause between points. */
@@ -305,6 +357,7 @@ export class Match {
 
   step(dt: number): void {
     this.now += dt;
+    if (this.opts.human[0]) this.steer(dt);
     for (const s of [0, 1] as const) this.move(s, dt);
 
     if (this.phase === 'ready') this.stepReady();
@@ -319,7 +372,7 @@ export class Match {
   private stepReady(): void {
     if (!this.opts.human[this.server] && this.now >= this.aiServeAt) {
       if (this.opts.mode === 'match') this.toss(this.server);
-      else this.feed();
+      else if (this.drill !== 'move') this.feed();
     }
   }
 
@@ -327,10 +380,10 @@ export class Match {
     const s = this.server;
     const t = this.now - this.leg.t0;
     if (this.opts.human[s]) {
-      if (this.swipe) {
-        const at = Math.max(this.leg.t0 + SERVE_CONTACT, this.swipe.at + SWING_LEAD);
-        if (this.now >= at) this.humanServe(this.swipe);
-      } else if (t > SERVE_CONTACT + 0.3) {
+      if (this.held && t > SERVE_CONTACT - SWING_LEAD + 0.22) this.queue(this.now, true);
+      if (this.queued) {
+        if (this.now >= this.serveContact(this.queued.at)) this.humanServe(this.queued);
+      } else if (t > SERVE_CONTACT + 0.22) {
         // No swing: catch it and start again.
         this.enterReady();
       }
@@ -430,13 +483,15 @@ export class Match {
       return;
     }
 
-    if (this.swipe && !b.swing && this.canReachAt(s, plan)) {
-      const t = Math.max(plan.t, this.swipe.at + SWING_LEAD * 0.7);
-      b.swing = { t, kind: this.humanKind(plan, this.swipe), pos: plan.ball, power: this.swipe.power };
+    // Still holding as the ball arrives: swing anyway, late, rather than let it pass.
+    if (this.held && this.now >= plan.t) this.queue(this.now, true);
+    const q = this.queued;
+    if (q && !b.swing && plan.t - this.now < SWING_LEAD * 1.5 && this.canReachAt(s, plan)) {
+      b.swing = { t: Math.max(plan.t, this.now), kind: this.humanKind(plan, q.shot), pos: plan.ball, power: 0.45 + q.charge * 0.55 };
     }
     if (this.now < plan.t) return;
-    if (this.swipe) {
-      if (this.canReach(s)) this.humanStrike(this.swipe, plan);
+    if (q) {
+      if (this.canReach(s)) this.humanStrike(q, plan);
       else this.missed(s);
     } else if (this.now > plan.t + 0.09) {
       this.missed(s);
@@ -445,20 +500,72 @@ export class Match {
 
   private missed(s: Side): void {
     this.bodies[s].plan = null;
-    if (this.swipe && s === 0) this.events.push({ type: 'whiff', side: s });
-    this.swipe = null;
+    if (s === 1) return;
+    if (this.queued) this.events.push({ type: 'whiff', side: s });
+    this.queued = this.held = null;
+    this.beaten = true;
   }
 
   // ---------------------------------------------------------------- footwork
 
   private topSpeed(s: Side): number {
-    if (this.opts.mode !== 'match' && s === 1) return 9.5;
-    return 2.55 + this.opts.players[s].stats.speed * 2.1;
+    if (this.opts.mode !== 'match' && s === 1) return 11;
+    const { speed } = this.opts.players[s].stats;
+    return this.opts.human[s] ? 4.7 + speed * 2.3 : 3.2 + speed * 2.6;
+  }
+
+  /** Turn the joystick into footwork. */
+  private steer(dt: number): void {
+    const b = this.bodies[0];
+    const [x, z] = this.stick;
+    const push = Math.min(1, Math.hypot(x, z));
+    if (this.phase === 'dead' || this.phase === 'over') return;
+    b.pace = 1;
+    if (this.pushing && push === 0) {
+      // Stop where the stick was let go.
+      b.tx = b.x;
+      b.tz = b.z;
+    }
+    this.pushing = push > 0;
+
+    if (this.server === 0 && (this.phase === 'ready' || this.phase === 'toss')) {
+      // Along the baseline only, on the correct side of the centre mark.
+      if (this.phase === 'ready' && push > 0) {
+        const side = -serviceBoxSign(0, this.score.deuceCourt);
+        b.tx = side * clamp((b.tx + x * 2.6 * dt) * side, 0.25, HALF_WIDTH - 0.2);
+      }
+      return;
+    }
+
+    const defending = this.phase === 'rally' && this.lastHitter === 1;
+    if (defending && !this.beaten && !this.held && !this.queued && this.now >= this.replanAt) {
+      this.replanAt = this.now + 1 / 30;
+      this.replan(0);
+    }
+    const plan = defending ? b.plan : null;
+    if (plan && (this.held || this.queued)) {
+      // Feet are committed: glide into position while the stick aims.
+      b.tx = plan.standX;
+      b.tz = plan.standZ;
+      b.pace = 0.5 + this.opts.footwork * 0.4;
+    } else if (push > 0) {
+      b.tx = clamp(b.x + (x / push) * 1.8, -8, 8);
+      b.tz = clamp(b.z + (z / push) * 1.8, 1.3, WALL_LIMIT);
+      b.pace = push;
+    } else if (plan) {
+      const d = Math.hypot(plan.standX - b.x, plan.standZ - b.z);
+      const help = this.opts.autoRun ? Infinity : this.opts.footwork * 1.7;
+      b.tx = d < help ? plan.standX : b.x;
+      b.tz = d < help ? plan.standZ : b.z;
+      b.pace = this.opts.autoRun ? 1 : 0.7;
+    } else if (this.phase === 'rally') {
+      b.pace = 0.6; // Drift back to cover the court.
+    }
   }
 
   /** Time spent reading the opponent's shot before moving. */
   private reaction(s: Side): number {
-    if (this.opts.human[s]) return 0.12;
+    if (this.opts.human[s]) return 0;
     if (this.opts.mode !== 'match') return 0.05;
     return 0.42 - this.opts.players[s].stats.speed * 0.26;
   }
@@ -468,12 +575,12 @@ export class Match {
     const dx = b.tx - b.x;
     const dz = b.tz - b.z;
     const d = Math.hypot(dx, dz);
-    const max = this.phase === 'dead' || this.phase === 'ready' ? Math.min(this.topSpeed(s), 4.4) : this.topSpeed(s);
+    const max = this.phase === 'dead' || this.phase === 'ready' ? Math.min(this.topSpeed(s), 4.4) : this.topSpeed(s) * b.pace;
     // Ease in over the last stride so arrivals do not judder.
     const want = d < 0.02 || this.now < b.holdUntil ? 0 : Math.min(max, Math.sqrt(2 * 22 * d) * 0.8);
     const wx = d > 0 ? (dx / d) * want : 0;
     const wz = d > 0 ? (dz / d) * want : 0;
-    const k = 1 - Math.exp(-dt * 14);
+    const k = 1 - Math.exp(-dt * 12);
     b.vx += (wx - b.vx) * k;
     b.vz += (wz - b.vz) * k;
     b.x += b.vx * dt;
@@ -493,15 +600,14 @@ export class Match {
   }
 
   /** Decide where and when `s` will meet the ball. */
-  private replan(s: Side, at?: { x: number; z: number }): void {
+  private replan(s: Side): void {
     const b = this.bodies[s];
     b.plan = null;
     if (this.phase !== 'rally' || this.lastHitter === s) return;
-    const manual = this.opts.human[s] && !this.opts.autoRun;
     const { legs, events } = predict(this.leg, this.opts.surface, 2 - this.bounces);
     const sg = sgn(s);
     const speed = this.topSpeed(s);
-    const from = at ?? { x: b.x, z: b.z };
+    const from = { x: b.x, z: b.z };
 
     // A ball that is sailing out should be left alone.
     const firstBounce = events.find((e) => e.type === 'bounce');
@@ -525,16 +631,6 @@ export class Match {
         const volley = bounced === 0;
         if (volley && (this.serving || !landsIn)) continue;
 
-        if (manual) {
-          // Strike plane sits just in front of wherever the player is standing.
-          const plane = b.tz * sg - 0.45;
-          if (own < plane) continue;
-          const kind = this.kindFor(s, p, b.tx, volley);
-          best = { t, ball: p, standX: b.tx, standZ: b.tz, kind, reachable: Math.abs(p[0] - b.tx) < REACH };
-          bestCost = 0;
-          break;
-        }
-
         const kind = this.kindFor(s, p, from.x, volley);
         const isFh = kind.startsWith('fh');
         const off = kind === 'smash' ? 0.25 : 0.72;
@@ -556,11 +652,11 @@ export class Match {
         }
       }
       if (events[i]?.type === 'bounce') bounced++;
-      if (bounced >= 2 || (manual && best)) break;
+      if (bounced >= 2) break;
     }
 
     b.plan = best;
-    if (best && !manual) {
+    if (best && !this.opts.human[s]) {
       b.tx = best.standX;
       b.tz = best.standZ;
     }
@@ -602,12 +698,12 @@ export class Match {
     s: Side,
     shot: { target: [number, number]; speed: number; top: number; side: number; clearance: number },
     kind: SwingKind,
-    opt: { quality: number; stretch: number; grade: Grade | null; heat?: boolean; serve?: boolean; sigma?: number },
+    opt: { shot: ShotType; quality: number; stretch: number; grade: Grade | null; heat?: boolean; serve?: boolean; sigma?: number },
   ): void {
     const from = this.ball;
     const control = this.opts.players[s].stats.control;
     // Long exchanges wear on accuracy, so no rally can go on for ever.
-    const nerves = clamp((this.rally - 3) * 0.06, 0, 0.9);
+    const nerves = clamp((this.rally - 2) * 0.12, 0, 1.2);
     const wild = (1 - opt.quality) * (1.3 - control * 0.55) + opt.stretch * 0.5 + nerves * (1.1 - control * 0.6);
     const scale = (opt.sigma ?? 1) * (this.opts.mode !== 'match' && s === 1 ? 0 : 1);
     const target: [number, number] = [
@@ -643,8 +739,10 @@ export class Match {
     const b = this.bodies[s];
     b.plan = null;
     b.swing = { t: this.now, kind, pos: from, power: clamp(shot.speed / 28, 0.3, 1) };
+    this.struckAt = this.now;
+    this.beaten = false;
     if (s === 0) {
-      this.swipe = null;
+      this.queued = null;
       this.shots++;
     }
     this.events.push({
@@ -654,6 +752,7 @@ export class Match {
       pos: from,
       kind,
       grade: opt.grade,
+      shot: opt.shot,
       speed,
       heat: !!opt.heat,
       target,
@@ -670,35 +769,33 @@ export class Match {
   private recover(s: Side, target: [number, number]): void {
     const b = this.bodies[s];
     const sg = sgn(s);
-    if (this.opts.human[s] && this.home) {
-      b.tx = this.home.x;
-      b.tz = this.home.z;
-      return;
-    }
+    if (this.opts.human[s]) this.approach[s] = Math.abs(b.z) < 7.5;
     b.tx = clamp(target[0] * 0.22, -1.2, 1.2);
     b.tz = sg * (this.approach[s] ? 3.1 : BASELINE_HOME);
     if (this.approach[s]) b.tx = clamp(target[0] * 0.4, -1.8, 1.8);
   }
 
-  private gradeOf(at: number, ideal: number): { grade: Grade; quality: number } {
-    const err = at - ideal;
+  private gradeOf(q: Release, ideal: number): { grade: Grade; quality: number } {
+    if (q.auto) return { grade: 'late', quality: 0.45 };
+    const err = q.at - ideal;
     const a = Math.abs(err) / this.opts.forgiveness;
     if (a < WINDOWS.perfect) return { grade: 'perfect', quality: 1 };
     if (a < WINDOWS.great) return { grade: 'great', quality: 0.86 };
     if (a < WINDOWS.good) return { grade: 'good', quality: 0.66 };
-    return { grade: err < 0 ? 'early' : 'late', quality: clamp(0.5 - (a - WINDOWS.good) * 0.6, 0.2, 0.5) };
+    return { grade: err < 0 ? 'early' : 'late', quality: clamp(0.55 - (a - WINDOWS.good) * 0.4, 0.42, 0.55) };
   }
 
-  private humanKind(plan: Plan, sw: Swipe): SwingKind {
-    if (plan.kind === 'smash') return 'smash';
-    if (!sw.touch) return plan.kind;
-    return plan.kind.startsWith('fh') ? 'fhTouch' : 'bhTouch';
+  private humanKind(plan: Plan, shot: ShotType): SwingKind {
+    if (plan.kind === 'smash' && shot !== 'drop' && shot !== 'lob') return 'smash';
+    if (shot === 'topspin' || shot === 'flat') return plan.kind;
+    return plan.kind.startsWith('bh') ? 'bhTouch' : 'fhTouch';
   }
 
-  private noteGrade(grade: Grade): boolean {
+  /** Fill the heat meter. True when this strike spends it. */
+  private noteGrade(grade: Grade, canSpend: boolean): boolean {
     if (grade === 'perfect') this.stats[0].perfects++;
     const wasReady = this.heat >= 1;
-    if (wasReady && grade === 'perfect') {
+    if (wasReady && canSpend && grade === 'perfect') {
       this.heat = 0;
       return true;
     }
@@ -707,49 +804,63 @@ export class Match {
     return false;
   }
 
-  private humanStrike(sw: Swipe, plan: Plan): void {
-    const st = this.opts.players[0].stats;
-    const { grade, quality } = this.gradeOf(sw.at, plan.t - SWING_LEAD);
-    const stretch = this.stretch(0);
-    const heat = this.noteGrade(grade) && !sw.touch;
-    const kind = this.humanKind(plan, sw);
-    const foe = this.bodies[1];
-    const me = this.bodies[0];
-    const [, y, z] = this.ball;
+  /** Where a shot is meant to land, before any error. */
+  private shotTarget(shot: ShotType, [ax, az]: [number, number]): [number, number] {
+    // With the stick at rest the ball goes back toward the middle.
+    const x = clamp(this.bodies[0].x * 0.2 * (1 - Math.abs(ax)) + ax * 3.5, -3.6, 3.6);
+    if (shot === 'drop') return [x, -2.7];
+    if (shot === 'lob') return [x * 0.85, -10.2];
+    // Pushing up goes deep; pulling back shortens the angle.
+    return [x, -clamp(9 - az * (az < 0 ? 1.4 : 2.8), 5.6, 10.4)];
+  }
 
-    if (sw.touch && kind !== 'smash') {
-      const lob = Math.abs(foe.z) < 7;
-      // Without a deliberate angle, touch shots go to the open side.
-      const x = clamp(sw.angle * 4.2 + (Math.abs(sw.angle) < 0.12 ? -Math.sign(foe.x || 1) * 1.6 : 0), -3.4, 3.4);
-      const shot = lob
-        ? { target: [x, -10.4] as [number, number], speed: 9.5, top: 0.35, side: 0, clearance: 3.6 }
-        : { target: [x, -2.7] as [number, number], speed: 10, top: -0.75, side: 0, clearance: 0.32 };
-      this.strike(0, shot, kind, { quality, stretch, grade });
+  private humanStrike(q: Release, plan: Plan): void {
+    const st = this.opts.players[0].stats;
+    const { grade, quality } = this.gradeOf(q, plan.t - SWING_LEAD);
+    const stretch = this.stretch(0);
+    const kind = this.humanKind(plan, q.shot);
+    const drive = q.shot === 'topspin' || q.shot === 'flat';
+    const heat = this.noteGrade(grade, drive);
+    const [, y, z] = this.ball;
+    const target = this.shotTarget(q.shot, q.aim);
+    const base = { target, side: 0 };
+    const opt = { shot: q.shot, quality, stretch, grade, heat };
+
+    if (q.shot === 'lob') {
+      const clearance = Math.abs(this.bodies[1].z) < 7 ? 3.6 : 2.9;
+      this.strike(0, { ...base, speed: 12.5, top: 0.4, clearance }, kind, opt);
+      return;
+    }
+    if (q.shot === 'drop') {
+      this.strike(0, { ...base, speed: 11.5, top: -0.7, clearance: 0.28 }, kind, opt);
       return;
     }
 
-    // Straight up the screen means straight ahead; the angle steers from there.
-    const straight = me.x * 0.5;
-    const x = clamp(straight + sw.angle * 6.6, -3.75, 3.75);
-    const depth = 7.7 + sw.power * 2.5 * quality + (quality - 0.6);
+    const force = 0.3 + q.charge * 0.7;
     const smash = kind === 'smash';
     const volley = plan.kind.endsWith('Volley');
-    let speed = (15.4 + sw.power * 7.2 + st.power * 3.4) * (0.72 + 0.28 * quality);
+    if (q.shot === 'slice' && !smash) {
+      // Floats through, then skids and stays low.
+      const speed = (15.5 + force * 2.5 + st.power * 1.5) * (0.8 + 0.2 * quality);
+      this.strike(0, { ...base, speed, top: -0.65, clearance: 0.22 }, kind, { ...opt, sigma: 0.75 });
+      return;
+    }
+    const flat = q.shot === 'flat';
+    let speed = (flat ? 21.5 + force * 5 : 18.5 + force * 3.6) + st.power * 4.5;
+    speed *= 0.76 + 0.24 * quality;
     if (smash) speed += 7;
-    else if (volley) speed *= 0.92;
-    if (heat) speed *= 1.28;
-    this.approach[0] = false;
+    else if (volley) speed *= 0.88;
+    if (heat) speed *= 1.22;
     this.strike(
       0,
       {
-        target: [x, -clamp(depth, 5, 10.7)],
+        ...base,
         speed,
-        top: smash || volley ? 0 : 0.55 + (y < 0.7 ? 0.3 : 0),
-        side: sw.curve * 0.9,
-        clearance: smash ? 0.12 : z < 6 ? 0.2 : 0.38,
+        top: smash || volley ? 0.1 : flat ? 0.25 : 0.9,
+        clearance: smash ? 0.12 : z < 6 || y > 1.5 ? 0.18 : flat ? 0.16 : 0.45,
       },
       kind,
-      { quality, stretch, grade, heat },
+      { ...opt, sigma: flat ? 1.2 : 0.9 },
     );
   }
 
@@ -763,9 +874,12 @@ export class Match {
     const me = this.bodies[s];
     const foe = this.bodies[other(s)];
     const stretch = this.stretch(s);
-    const pace = clamp((this.incomingSpeed - 15) / 18, 0, 1);
-    const comfort = clamp(1 - stretch * 0.6 - pace * (0.7 - st.control * 0.5), 0.05, 1);
-    const quality = clamp(0.36 + st.control * 0.5 + this.rng.gauss(0.13) - (1 - comfort) * 0.34, 0.08, 1);
+    const pace = clamp((this.incomingSpeed - 19) / 17, 0, 1);
+    // Balls at the ankles or above the shoulder are awkward for anyone.
+    const height = plan.ball[1];
+    const awkward = clamp((0.62 - height) * 1.1, 0, 0.35) + clamp((height - 1.55) * 0.5, 0, 0.25);
+    const comfort = clamp(1 - stretch * 0.6 - pace * (0.7 - st.control * 0.5) - awkward * (1.1 - st.control), 0.05, 1);
+    const quality = clamp(0.32 + st.control * 0.5 + this.rng.gauss(0.13) - (1 - comfort) * 0.34, 0.08, 1);
     const own = Math.abs(me.z);
     const foeAtNet = Math.abs(foe.z) < 7;
     const open = foe.x > 0.25 ? -1 : foe.x < -0.25 ? 1 : this.rng.chance(0.5) ? 1 : -1;
@@ -775,18 +889,18 @@ export class Match {
     if (!smash && foeAtNet && this.rng.chance(0.2 + st.touch * 0.35)) {
       this.strike(
         s,
-        { target: [open * 2.2, -sg * 10.3], speed: 9.5, top: 0.3, side: 0, clearance: 3.4 },
+        { target: [open * 2.2, -sg * 10.2], speed: 12, top: 0.4, side: 0, clearance: 3.3 },
         plan.kind.startsWith('fh') ? 'fhTouch' : 'bhTouch',
-        { quality, stretch, grade: null },
+        { shot: 'lob', quality, stretch, grade: null },
       );
       return;
     }
     if (!smash && own < 11 && Math.abs(foe.z) > 11 && comfort > 0.6 && this.rng.chance(st.touch * 0.22)) {
       this.strike(
         s,
-        { target: [open * 2.4, -sg * 2.8], speed: 10, top: -0.7, side: 0, clearance: 0.35 },
+        { target: [open * 2.4, -sg * 2.8], speed: 11.5, top: -0.7, side: 0, clearance: 0.32 },
         plan.kind.startsWith('fh') ? 'fhTouch' : 'bhTouch',
-        { quality, stretch, grade: null },
+        { shot: 'drop', quality, stretch, grade: null },
       );
       return;
     }
@@ -794,22 +908,26 @@ export class Match {
     const attack = foeAtNet || smash || this.rng.chance(st.aggression * comfort + (own < 10 ? 0.2 : 0));
     const x = attack ? open * this.rng.range(2.1, 2.5 + st.aggression * 0.9) : this.rng.range(-2.1, 2.1);
     const depth = this.rng.range(7.4, 8.8 + st.control * 1.4);
-    let speed = 14.2 + st.power * 7.5 + (attack ? 2.2 : 0) * comfort + this.rng.gauss(0.6);
+    const drive = !smash && !volley;
+    const slice = drive && this.rng.chance(stretch * 0.55 + (height < 0.6 ? 0.2 : 0) + st.touch * 0.14);
+    const flat = !slice && attack && this.rng.chance(0.25 + st.aggression * 0.5);
+    let speed = 17.6 + st.power * 5 + (flat ? 3 : 0) * comfort + this.rng.gauss(0.6);
+    if (slice) speed = 15.5 + st.power * 2;
     if (smash) speed += 6;
-    if (volley) speed *= 0.95;
+    if (volley) speed *= 0.88;
     this.approach[s] =
       this.approach[s] || (own < 9.5 && this.rng.chance(st.net)) || (attack && this.rng.chance(st.net * 0.3));
     this.strike(
       s,
       {
         target: [x, -sg * depth],
-        speed: speed * (0.75 + 0.25 * comfort),
-        top: smash || volley ? 0 : 0.5,
+        speed: speed * (0.82 + 0.18 * comfort),
+        top: slice ? -0.6 : !drive ? 0.1 : flat ? 0.3 : 0.85,
         side: 0,
-        clearance: smash ? 0.12 : volley ? 0.25 : 0.42,
+        clearance: smash ? 0.12 : volley ? 0.2 : slice ? 0.25 : flat ? 0.22 : 0.5,
       },
-      plan.kind,
-      { quality, stretch, grade: null },
+      slice ? (plan.kind.startsWith('bh') ? 'bhTouch' : 'fhTouch') : plan.kind,
+      { shot: slice ? 'slice' : flat ? 'flat' : 'topspin', quality, stretch, grade: null },
     );
   }
 
@@ -823,13 +941,13 @@ export class Match {
       s,
       {
         target: [x, -sgn(s) * this.rng.range(7.2, 8.4 + k * 1.6)],
-        speed: 13.5 + k * 11,
-        top: 0.45,
+        speed: 16.5 + k * 8,
+        top: 0.75,
         side: 0,
-        clearance: 0.7 - k * 0.3,
+        clearance: 0.75 - k * 0.3,
       },
       kind,
-      { quality: 1, stretch: 0, grade: null },
+      { shot: 'topspin', quality: 1, stretch: 0, grade: null },
     );
   }
 
@@ -848,7 +966,7 @@ export class Match {
 
   private toss(s: Side): void {
     const b = this.bodies[s];
-    const vy = Math.sqrt(2 * G * 1.35);
+    const vy = Math.sqrt(2 * G * 1.5);
     this.leg = {
       t0: this.now,
       p: [b.x - this.fhSign(s) * 0.05, 1.65, b.z - sgn(s) * 0.45],
@@ -857,33 +975,39 @@ export class Match {
       top: 0,
     };
     this.pending = null;
-    this.swipe = null;
+    this.queued = null;
     this.phase = 'toss';
+    this.struckAt = this.now;
     if (!this.opts.human[s]) b.swing = this.serveSwing(s, this.now + SERVE_CONTACT);
     this.events.push({ type: 'toss', side: s });
   }
 
-  private humanServe(sw: Swipe): void {
-    const { grade, quality } = this.gradeOf(sw.at, this.leg.t0 + SERVE_CONTACT - SWING_LEAD);
-    const st = this.opts.players[0].stats;
+  private serveTarget([ax, az]: [number, number]): [number, number] {
     const box = serviceBoxSign(0, this.score.deuceCourt);
-    // A straight swipe aims at the middle of the box; angle moves it wide or down the T.
-    const lateral = clamp(2.05 + sw.angle * box * 5.2, 0.35, 3.8);
-    const second = this.secondServe;
-    const heat = this.noteGrade(grade);
-    let speed = (21 + sw.power * 8 + st.serve * 7) * (0.72 + 0.28 * quality) * (second ? 0.8 : 1);
-    if (heat) speed *= 1.15;
+    // The stick moves the aim between the T and the sideline.
+    return [box * clamp(2.05 + ax * box * 1.7, 0.35, 3.75), -(5.5 - clamp(az, 0, 1) * 1.4)];
+  }
+
+  private humanServe(q: Release): void {
+    const { grade, quality } = this.gradeOf(q, this.leg.t0 + SERVE_CONTACT - SWING_LEAD);
+    const st = this.opts.players[0].stats;
+    const heat = this.noteGrade(grade, true);
+    const flat = q.shot === 'flat';
+    const slice = q.shot === 'slice' || q.shot === 'drop';
+    // Flat is fastest and riskiest; slice bends away; topspin kicks up and is the safe one.
+    let speed = (27 + st.serve * 8) * (flat ? 1.12 : slice ? 0.9 : 0.86) * (0.74 + 0.26 * quality);
+    if (heat) speed *= 1.12;
     this.strike(
       0,
       {
-        target: [box * lateral, -(5.0 + quality * 0.75)],
+        target: this.serveTarget(q.aim),
         speed,
-        top: second ? 0.7 : 0.25,
-        side: sw.curve * 0.7,
-        clearance: second ? 0.4 : 0.2,
+        top: flat ? 0.15 : slice ? 0.1 : 0.9,
+        side: slice ? this.fhSign(0) * -0.75 : 0,
+        clearance: flat ? 0.12 : slice ? 0.2 : 0.35,
       },
       'serve',
-      { quality, stretch: 0, grade, heat, serve: true, sigma: second ? 0.42 : 0.68 },
+      { shot: q.shot, quality, stretch: 0, grade, heat, serve: true, sigma: flat ? 0.75 : slice ? 0.5 : 0.36 },
     );
   }
 
@@ -894,19 +1018,19 @@ export class Match {
     const quality = clamp(0.5 + st.control * 0.4 + this.rng.gauss(0.13), 0.2, 1);
     const wide = this.rng.chance(st.aggression);
     const lateral = wide ? this.rng.pick([0.7, 3.4]) : this.rng.range(1.2, 2.9);
-    const speed = (17.5 + st.serve * 17 + this.rng.gauss(0.8)) * (second ? 0.78 : 1);
+    const speed = (20 + st.serve * 16 + this.rng.gauss(0.8)) * (second ? 0.8 : 1);
     this.approach[s] = !second && this.rng.chance(st.net * 0.45);
     this.strike(
       s,
       {
         target: [box * lateral, -sgn(s) * this.rng.range(4.9, 5.75)],
         speed,
-        top: second ? 0.7 : 0.25,
+        top: second ? 0.9 : 0.25,
         side: 0,
-        clearance: second ? 0.45 : 0.22,
+        clearance: second ? 0.4 : 0.16,
       },
       'serve',
-      { quality, stretch: 0, grade: null, serve: true, sigma: second ? 0.42 : 0.78 },
+      { shot: second ? 'topspin' : 'flat', quality, stretch: 0, grade: null, serve: true, sigma: second ? 0.42 : 0.78 },
     );
   }
 
@@ -954,8 +1078,9 @@ export class Match {
   private kill(): void {
     this.phase = 'dead';
     this.phaseAt = this.now;
-    this.swipe = null;
+    this.queued = this.held = null;
     for (const b of this.bodies) {
+      b.pace = 1;
       b.plan = null;
       b.tx = b.x + b.vx * 0.15;
       b.tz = b.z + b.vz * 0.15;
@@ -968,13 +1093,12 @@ export class Match {
     this.phaseAt = this.now;
   }
 
-  setDrill(d: 'rally' | 'serve'): void {
+  setDrill(d: Drill): void {
     this.drill = d;
     this.setUpPoint();
   }
 
   private setUpPoint(): void {
-    this.home = null;
     this.approach = [false, false];
     this.rally = 0;
     const s = this.server;
@@ -1002,7 +1126,7 @@ export class Match {
     this.phase = 'ready';
     this.phaseAt = this.now;
     this.pending = null;
-    this.swipe = null;
+    this.queued = this.held = null;
     for (const b of this.bodies) {
       b.swing = null;
       b.plan = null;
